@@ -1,6 +1,15 @@
 use crate::game::{Course, MAX_PLAYERS, RADIUS, Racer, Surface};
 use macroquad::prelude::*;
-use std::f32::consts::TAU;
+use std::{f32::consts::TAU, thread_local};
+
+thread_local! {
+    static UI_FONT: Font = {
+        let mut font = load_ttf_font_from_bytes(include_bytes!("../assets/Barlow-Medium.ttf"))
+            .expect("embedded Barlow font");
+        font.set_filter(FilterMode::Linear);
+        font
+    };
+}
 
 pub const INK: Color = Color::from_rgba(11, 18, 30, 255);
 pub const PANEL: Color = Color::from_rgba(20, 32, 48, 245);
@@ -35,10 +44,11 @@ pub struct Scene {
     marbles: [Option<MarbleView>; MAX_PLAYERS],
     focus: Vec3,
     camera_respawns: Option<u16>,
+    camera_offset: f32,
 }
 
 impl Scene {
-    pub fn new(course: &Course, index: usize) -> Self {
+    pub fn new(course: &Course, index: usize, camera_offset: f32) -> Self {
         let mut mesh = Mesh {
             vertices: Vec::new(),
             indices: Vec::new(),
@@ -136,6 +146,7 @@ impl Scene {
             marbles: std::array::from_fn(|_| None),
             focus: Vec3::ZERO,
             camera_respawns: None,
+            camera_offset,
         }
     }
 
@@ -143,7 +154,7 @@ impl Scene {
         let t = get_time() as f32;
         let follow = 1. - (-12. * dt).exp();
         let camera_target = vec3(
-            local.position.x * 0.77,
+            local.position.x * 0.77 + self.camera_offset,
             local.position.y.max(-2.),
             local.position.z,
         );
@@ -393,9 +404,31 @@ pub fn time_label(ticks: u32) -> String {
     )
 }
 
+pub fn text(value: impl AsRef<str>, x: f32, baseline: f32, size: f32, color: Color) {
+    UI_FONT.with(|font| {
+        draw_text_ex(
+            value,
+            x,
+            baseline,
+            TextParams {
+                font: Some(font),
+                font_size: size.ceil() as u16,
+                font_scale: size / size.ceil(),
+                color,
+                ..Default::default()
+            },
+        );
+    });
+}
+
+fn text_width(value: &str, size: f32) -> f32 {
+    UI_FONT
+        .with(|font| measure_text(value, Some(font), size.ceil() as u16, size / size.ceil()).width)
+}
+
 pub fn fitted_text(value: &str, x: f32, baseline: f32, size: f32, width: f32, color: Color) {
-    let measured = measure_text(value, None, size as u16, 1.).width;
-    draw_text(
+    let measured = text_width(value, size);
+    text(
         value,
         x,
         baseline,
@@ -411,8 +444,8 @@ pub fn hud(course: &Course, local: Racer, racers: &[Racer], mode: &str) {
     draw_rectangle(16., 16., left, 102., PANEL);
     draw_rectangle(16., 16., 3., 102., MINT);
     fitted_text(course.name, 32., 48., 26., left - 32., TEXT);
-    draw_text(time_label(local.ticks), 32., 80., 28., MINT);
-    draw_text(
+    text(time_label(local.ticks), 32., 80., 28., MINT);
+    text(
         format!(
             "Estrellas  {} / {}",
             local.stars.count_ones(),
@@ -443,14 +476,14 @@ pub fn hud(course: &Course, local: Racer, racers: &[Racer], mode: &str) {
         } else {
             format!("Canica {}", racer.id)
         };
-        draw_text(&label, right + 29., y, 17., TEXT);
+        text(&label, right + 29., y, 17., TEXT);
         let score = if racer.finished {
             time_label(racer.ticks)
         } else {
-            format!("{}/{} ★", racer.stars.count_ones(), course.stars.len())
+            format!("{}/{}", racer.stars.count_ones(), course.stars.len())
         };
-        let score_width = measure_text(&score, None, 17, 1.).width;
-        draw_text(&score, right + side - 11. - score_width, y, 17., MUTED);
+        let score_width = text_width(&score, 17.);
+        text(&score, right + side - 11. - score_width, y, 17., MUTED);
     }
 
     let y = screen_height() - 48.;
@@ -464,14 +497,37 @@ pub fn hud(course: &Course, local: Racer, racers: &[Racer], mode: &str) {
         TEXT,
     );
 
+    if !local.finished
+        && let Some(finish) = course.platforms.last()
+        && (-local.position.z >= finish.from && -local.position.z <= finish.to)
+        && (local.position.x - finish.x).abs() <= finish.half
+        && (local.position.y - finish.high).abs() < 2.
+    {
+        let missing = course
+            .stars
+            .len()
+            .saturating_sub(local.stars.count_ones() as usize);
+        if missing > 0 {
+            let label = if missing == 1 {
+                "Te falta 1 estrella".to_owned()
+            } else {
+                format!("Te faltan {missing} estrellas")
+            };
+            let panel_width = text_width(&label, 21.) + 32.;
+            let x = (width - panel_width) / 2.;
+            draw_rectangle(x, y - 46., panel_width, 36., PANEL);
+            text(&label, x + 16., y - 22., 21., GOLD);
+        }
+    }
+
     if local.finished {
         let panel_width = width.min(560.) - 48.;
         let x = (width - panel_width) / 2.;
         let y = screen_height() * 0.43;
         draw_rectangle(x, y, panel_width, 126., PANEL);
         draw_rectangle(x, y, panel_width, 3., MINT);
-        draw_text("Meta alcanzada", x + 24., y + 40., 29., TEXT);
-        draw_text(time_label(local.ticks), x + 24., y + 76., 31., MINT);
-        draw_text("Pulsa R para otra vuelta", x + 24., y + 107., 19., MUTED);
+        text("Meta alcanzada", x + 24., y + 40., 29., TEXT);
+        text(time_label(local.ticks), x + 24., y + 76., 31., MINT);
+        text("Pulsa R para otra vuelta", x + 24., y + 107., 19., MUTED);
     }
 }

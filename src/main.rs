@@ -12,7 +12,7 @@ use macroquad::prelude::*;
 use net::{Guest, Host, PORT};
 use std::io;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use view::{MINT, MUTED, PANEL, TEXT, fitted_text};
+use view::{MINT, MUTED, PANEL, TEXT, fitted_text, text};
 
 enum Session {
     Solo(Marble),
@@ -33,7 +33,7 @@ impl Play {
         Self {
             session,
             course,
-            scene: view::Scene::new(&COURSES[course], course),
+            scene: view::Scene::new(&COURSES[course], course, 0.),
             accumulator: 0.,
             pulse: 0,
         }
@@ -87,7 +87,7 @@ impl Play {
                 id = if let Some((id, course)) = guest.identity {
                     if self.course != course {
                         self.course = course;
-                        self.scene = view::Scene::new(&COURSES[course], course);
+                        self.scene = view::Scene::new(&COURSES[course], course, 0.);
                     }
                     id
                 } else {
@@ -105,7 +105,7 @@ impl Play {
             view::hud(course, local, &racers, &mode);
         } else {
             view::backdrop();
-            draw_text("Recibiendo la partida…", 25., 45., 26., TEXT);
+            text("Recibiendo la partida…", 25., 45., 26., TEXT);
         }
         Ok(())
     }
@@ -138,7 +138,7 @@ impl Menu {
     fn new() -> Self {
         Self {
             course: 0,
-            preview: view::Scene::new(&COURSES[0], 0),
+            preview: view::Scene::new(&COURSES[0], 0, -4.5),
             address: String::new(),
             editing: false,
             connecting: None,
@@ -221,7 +221,7 @@ impl Menu {
                 clicked && self.connecting.is_none(),
             ) {
                 self.course = index;
-                self.preview = view::Scene::new(candidate, index);
+                self.preview = view::Scene::new(candidate, index, -4.5);
             }
         }
         fitted_text(

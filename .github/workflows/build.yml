@@ -23,9 +23,13 @@ jobs:
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
       - run: cargo +stable build --release --locked
+      - if: runner.os == 'Windows'
+        run: Copy-Item assets/OFL.txt target/release/OFL.txt
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
           name: Marble-Arena-Rust-Windows-x64
-          path: target/release/marble-arena-rust.exe
+          path: |
+            target/release/marble-arena-rust.exe
+            target/release/OFL.txt
           if-no-files-found: error
