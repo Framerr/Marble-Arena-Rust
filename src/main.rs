@@ -412,13 +412,13 @@ async fn main() {
         if let Some(session) = &mut play {
             if is_key_pressed(KeyCode::Escape) {
                 play = None;
-            } else {
-                if let Err(error) = session.frame(dt) {
-                    menu.status = format!("Se cerró la partida · {error}");
-                    play = None;
-                }
+            } else if let Err(error) = session.frame(dt) {
+                menu.status = format!("Se cerró la partida · {error}");
+                play = None;
             }
+            clear_input_queue();
         } else if let Some(session) = menu.frame(dt) {
+            menu.editing = false;
             play = Some(session);
         }
         next_frame().await;
