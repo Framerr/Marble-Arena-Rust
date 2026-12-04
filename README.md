@@ -4,7 +4,7 @@ Juego 3D de plataformas con canicas. Completa circuitos originales, recoge todas
 
 ## Jugar
 
-En GitHub, entra en [Actions](https://github.com/Framerr/Marble-Arena-Rust/actions/workflows/build.yml), abre una ejecución completada y descarga el artefacto `Marble-Arena-Rust-Windows-x64`. Descomprime el ZIP y abre `marble-arena-rust.exe`.
+Descarga el ZIP de Windows x64 desde la [última versión publicada](https://github.com/Framerr/Marble-Arena-Rust/releases/latest). Descomprímelo y abre `marble-arena-rust.exe`.
 
 | Control | Acción |
 | --- | --- |

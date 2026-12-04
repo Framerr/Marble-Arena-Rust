@@ -33,3 +33,61 @@ jobs:
             target/release/marble-arena-rust.exe
             target/release/OFL.txt
           if-no-files-found: error
+
+  release:
+    name: Publicar en GitHub Releases
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Comprobar si se han añadido las notas de una versión
+        id: version
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          notes="releases/$tag.md"
+          if ! git diff --name-only --diff-filter=A "$BEFORE" "$GITHUB_SHA" -- "$notes" | grep -Fxq "$notes"; then
+            exit 0
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        if: steps.version.outputs.tag != ''
+        with:
+          name: Marble-Arena-Rust-Windows-x64
+          path: release-build
+
+      - name: Empaquetar y publicar
+        if: steps.version.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            exit 0
+          fi
+          if existing_commit="$(git rev-parse --verify "refs/tags/$TAG^{commit}" 2>/dev/null)"; then
+            if [[ "$existing_commit" != "$GITHUB_SHA" ]]; then
+              echo "La etiqueta $TAG apunta a otro commit." >&2
+              exit 1
+            fi
+          fi
+          archive="Marble-Arena-Rust-$TAG-Windows-x64.zip"
+          zip -j "$archive" release-build/marble-arena-rust.exe release-build/OFL.txt
+          gh release create "$TAG" "$archive" \
+            --target "$GITHUB_SHA" \
+            --title "Marble Arena Rust $TAG" \
+            --notes-file "releases/$TAG.md"
