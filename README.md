@@ -24,6 +24,8 @@ En los menús y la votación puedes usar las flechas y **Enter**. En **Ajustes**
 
 En **Ajustes**, **Pantalla** alterna entre ventana redimensionable y pantalla completa sin bordes. El cambio se aplica al momento. **VSync** se aplica al volver a abrir el juego. Ambas preferencias se guardan.
 
+**Límite de FPS** ofrece 30, 60, 120, 144, 240 o sin límite. El valor inicial es 60. Con VSync activado el selector queda bloqueado y se conserva la última elección. El límite afecta al dibujo y la simulación sigue usando 120 pasos por segundo.
+
 ## Circuitos
 
 | Circuito | Dificultad | Reto principal |

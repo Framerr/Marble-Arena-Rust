@@ -19,11 +19,14 @@ mod vote_view;
 
 use camera::CameraMode;
 use course::COURSES;
-use game::{DriveInput, Marble, Racer, STEP};
+use game::{DriveInput, Marble};
 use macroquad::prelude::*;
 use menu::Menu;
 use net::{Guest, Host, PORT};
-use std::io;
+use std::{
+    io, thread,
+    time::{Duration, Instant},
+};
 use view::{TEXT, text};
 
 enum Session {
@@ -40,6 +43,8 @@ struct Play {
     round_epoch: Option<u32>,
     spectator: vote_view::Spectator,
     records: Option<records::Records>,
+    input: DriveInput,
+    last_update: Instant,
 }
 
 impl Drop for Play {
@@ -58,6 +63,8 @@ impl Play {
             .then(records::Records::load);
         Self {
             records,
+            input: DriveInput::default(),
+            last_update: Instant::now(),
             session,
             course,
             scene,
@@ -67,7 +74,7 @@ impl Play {
         }
     }
 
-    fn frame(&mut self, elapsed: f32) -> io::Result<()> {
+    fn read_input(&mut self) {
         let can_capture = match &self.session {
             Session::Solo(marble) => !marble.racer.retired(),
             Session::Host(host) => host
@@ -87,20 +94,25 @@ impl Play {
             }
         };
         self.scene.camera.read_controls(can_capture);
-        let dt = elapsed.min(0.1);
-        let lost_ticks = self.clock.discarded_ticks(elapsed, dt);
-        let input = DriveInput {
+        self.input = DriveInput {
             buttons: controls(),
             heading: self.scene.camera.heading(),
         };
-        let course = &COURSES[self.course];
-        self.clock.capture_actions(input.buttons);
-        let mut racers: Vec<Racer>;
-        let id;
-        let mode;
-        let round;
-        let sync = matches!(self.session, Session::Guest(_));
+        self.clock.capture_actions(self.input.buttons);
+        if is_key_pressed(KeyCode::G)
+            && let Some(records) = &mut self.records
+        {
+            records.ghost_visible = !records.ghost_visible;
+        }
+    }
 
+    fn update(&mut self, now: Instant) -> io::Result<()> {
+        let elapsed = now.duration_since(self.last_update).as_secs_f64();
+        self.last_update = now;
+        let dt = elapsed.min(0.1);
+        let lost_ticks = self.clock.discarded_ticks(elapsed, dt);
+        let course = &COURSES[self.course];
+        let input = self.input;
         match &mut self.session {
             Session::Solo(marble) => {
                 marble.credit_elapsed(lost_ticks);
@@ -110,20 +122,12 @@ impl Play {
                         records.observe(marble);
                     }
                 });
-                racers = vec![marble.racer];
-                id = 1;
-                mode = "Entrenamiento".to_owned();
-                round = None;
             }
             Session::Host(host) => {
                 host.poll()?;
                 host.credit_elapsed(lost_ticks);
                 host.set_camera(self.scene.camera.settings());
                 self.clock.advance(dt, input, |input| host.step(input));
-                racers = host.racers().collect();
-                id = 1;
-                mode = format!("Anfitrión · TCP {PORT}");
-                round = Some(host.round());
             }
             Session::Guest(guest) => {
                 guest.camera = self.scene.camera.settings();
@@ -131,12 +135,29 @@ impl Play {
                     buttons: input.buttons | std::mem::take(&mut self.clock.pending),
                     ..input
                 })?;
-                racers = guest.racers.clone();
-                id = guest.identity.map_or(0, |(id, _)| id);
-                mode = "Partida en red".to_owned();
-                round = guest.round;
             }
         }
+
+        Ok(())
+    }
+
+    fn draw(&mut self, dt: f32) -> io::Result<()> {
+        let (mut racers, id, mode, round) = match &self.session {
+            Session::Solo(marble) => (vec![marble.racer], 1, "Entrenamiento".to_owned(), None),
+            Session::Host(host) => (
+                host.racers().collect(),
+                1,
+                format!("Anfitrión · TCP {PORT}"),
+                Some(host.round()),
+            ),
+            Session::Guest(guest) => (
+                guest.racers.clone(),
+                guest.identity.map_or(0, |(id, _)| id),
+                "Partida en red".to_owned(),
+                guest.round,
+            ),
+        };
+        let sync = matches!(self.session, Session::Guest(_));
 
         if let Some(round) = round {
             if round.course != self.course
@@ -164,9 +185,6 @@ impl Play {
                 self.scene.camera.release_cursor();
             }
             if let Some(records) = &mut self.records {
-                if is_key_pressed(KeyCode::G) {
-                    records.ghost_visible = !records.ghost_visible;
-                }
                 self.scene.ghost = records.ghost_at(local.ticks);
             }
             self.scene.draw(course, &racers, local, dt, sync, watch);
@@ -223,14 +241,14 @@ impl Play {
 
 #[derive(Default)]
 struct SimulationClock {
-    remainder: f32,
+    remainder: f64,
     pending: u8,
     discarded: f64,
 }
 
 impl SimulationClock {
-    fn discarded_ticks(&mut self, elapsed: f32, simulated: f32) -> u32 {
-        self.discarded += f64::from(elapsed - simulated) * f64::from(game::HZ);
+    fn discarded_ticks(&mut self, elapsed: f64, simulated: f64) -> u32 {
+        self.discarded += (elapsed - simulated) * f64::from(game::HZ);
         let ticks = self.discarded.floor() as u32;
         self.discarded -= f64::from(ticks);
         ticks
@@ -249,14 +267,14 @@ impl SimulationClock {
         }
     }
 
-    fn advance(&mut self, elapsed: f32, input: DriveInput, mut step: impl FnMut(DriveInput)) {
-        self.remainder += elapsed;
-        while self.remainder >= STEP {
+    fn advance(&mut self, elapsed: f64, input: DriveInput, mut step: impl FnMut(DriveInput)) {
+        self.remainder += elapsed * f64::from(game::HZ);
+        while self.remainder >= 1. - 1e-9 {
             step(DriveInput {
                 buttons: input.buttons | std::mem::take(&mut self.pending),
                 ..input
             });
-            self.remainder -= STEP;
+            self.remainder = (self.remainder - 1.).max(0.);
         }
     }
 }
@@ -297,34 +315,90 @@ async fn main() {
     feedback::init().await;
     let mut menu = Menu::new();
     let mut play: Option<Play> = None;
+    let mut last_draw = Instant::now();
     loop {
         if is_quit_requested() {
             break;
         }
-        let dt = get_frame_time().max(0.);
+        if play.is_some() && is_key_pressed(KeyCode::Escape) {
+            navigation::reset();
+            play = None;
+        }
         if let Some(session) = &mut play {
-            if is_key_pressed(KeyCode::Escape) {
-                navigation::reset();
-                play = None;
-            } else {
-                let result = session.frame(dt);
-                menu.camera = session.scene.camera.mode;
-                if let Err(error) = result {
-                    menu.connection_closed(error);
-                    play = None;
-                }
-            }
+            session.read_input();
             clear_input_queue();
-        } else if let Some(session) = menu.frame(dt.min(0.1)) {
+        }
+        let deadline = menu.frame_interval().map(|interval| last_draw + interval);
+        let now = update_until(deadline, &mut play, &mut menu);
+        let dt = now.duration_since(last_draw).as_secs_f32().min(0.1);
+        last_draw = now;
+        if let Some(session) = &mut play {
+            let result = session.draw(dt);
+            menu.camera = session.scene.camera.mode;
+            if let Err(error) = result {
+                menu.connection_closed(error);
+                play = None;
+            }
+        } else if let Some(session) = menu.frame(dt) {
             play = Some(session);
         }
         next_frame().await;
     }
 }
 
+// Macroquad presents once per next_frame. Keep stepping the race while waiting
+// for the next presentation, and use the same accumulator when a swap blocks.
+fn update_until(deadline: Option<Instant>, play: &mut Option<Play>, menu: &mut Menu) -> Instant {
+    loop {
+        let now = Instant::now();
+        if let Some(session) = play
+            && let Err(error) = session.update(now)
+        {
+            menu.connection_closed(error);
+            *play = None;
+        }
+        let Some(deadline) = deadline.filter(|&deadline| deadline > now) else {
+            return now;
+        };
+        let wake = if let Some(session) = play {
+            let until_step = ((1. - session.clock.remainder) / f64::from(game::HZ)).max(0.000_1);
+            deadline.min(now + Duration::from_secs_f64(until_step))
+        } else {
+            deadline
+        };
+        thread::sleep(wake.saturating_duration_since(Instant::now()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presentation_rates_do_not_change_simulation_ticks() {
+        let course = &COURSES[0];
+        let mut reference = None;
+        for fps in [30, 60, 120, 144, 240, 1_000] {
+            let mut marble = Marble::new(1, course);
+            let mut clock = SimulationClock::default();
+            let mut previous = 0.0;
+            let mut steps = 0;
+            for frame in 1..=fps {
+                let elapsed = f64::from(frame) / f64::from(fps);
+                clock.advance(elapsed - previous, game::FORWARD.into(), |input| {
+                    marble.step(course, input);
+                    steps += 1;
+                });
+                previous = elapsed;
+            }
+            assert_eq!(steps, game::HZ);
+            assert_eq!(marble.racer.ticks, game::HZ);
+            assert_eq!(
+                *reference.get_or_insert(marble.racer.position),
+                marble.racer.position
+            );
+        }
+    }
 
     #[test]
     fn slow_frames_keep_race_time_without_catching_up_physics() {

@@ -11,6 +11,7 @@ use macroquad::prelude::*;
 use std::{
     io,
     sync::mpsc::{self, Receiver, TryRecvError},
+    time::Duration,
 };
 
 #[derive(Default)]
@@ -129,6 +130,7 @@ pub struct Menu {
     windowed_size: (f32, f32),
     vsync: bool,
     startup_vsync: bool,
+    fps_limit: u16,
     page_started: f64,
     address: Address,
     editing: bool,
@@ -153,12 +155,19 @@ impl Menu {
             ),
             vsync,
             startup_vsync: vsync,
+            fps_limit: crate::storage::fps_limit(),
             page_started: get_time(),
             address: Address::default(),
             editing: false,
             connecting: None,
             status: String::new(),
         }
+    }
+
+    pub fn frame_interval(&self) -> Option<Duration> {
+        // VSync's swap interval is applied at startup by the window backend.
+        (!self.startup_vsync && self.fps_limit != 0)
+            .then(|| Duration::from_secs_f64(1. / f64::from(self.fps_limit)))
     }
 
     pub fn connection_closed(&mut self, error: io::Error) {
@@ -331,12 +340,12 @@ impl Menu {
     fn settings(&mut self, layout: &Layout) {
         let width = layout.width - 44.;
         let half = (width - 10.) / 2.;
-        layout.label(22., 119., "Cámara", 22., width, MINT);
+        layout.label(22., 105., "Cámara", 22., width, MINT);
         for (index, mode) in [CameraMode::Fixed, CameraMode::Manual]
             .into_iter()
             .enumerate()
         {
-            let item = layout.area(22. + index as f32 * (half + 10.), 137., half, 45.);
+            let item = layout.area(22. + index as f32 * (half + 10.), 116., half, 42.);
             if button(
                 item,
                 mode.label(),
@@ -349,7 +358,7 @@ impl Menu {
         }
         layout.label(
             22.,
-            220.,
+            180.,
             "C permite cambiar de cámara durante la partida.",
             18.,
             width,
@@ -357,14 +366,14 @@ impl Menu {
         );
         layout.label(
             22.,
-            248.,
+            203.,
             "En modo manual, mueve el ratón y usa la rueda.",
             18.,
             width,
             MUTED,
         );
         if layout.action(
-            290.,
+            214.,
             if self.reduced {
                 "Movimiento reducido: sí"
             } else {
@@ -378,14 +387,16 @@ impl Menu {
                 Err(_) => "No se pudo guardar Movimiento reducido".to_owned(),
             };
         }
-        if layout.action(
-            343.,
+        if button(
+            layout.area(22., 270., half, 44.),
             if self.fullscreen {
-                "Pantalla: completa sin bordes"
+                "Completa sin bordes"
             } else {
-                "Pantalla: ventana"
+                "Ventana"
             },
             false,
+            layout.cursor,
+            layout.clicked,
         ) {
             let fullscreen = !self.fullscreen;
             if fullscreen {
@@ -401,14 +412,16 @@ impl Menu {
                 Err(_) => "No se pudo guardar el modo de pantalla".to_owned(),
             };
         }
-        if layout.action(
-            396.,
+        if button(
+            layout.area(32. + half, 270., half, 44.),
             if self.vsync {
                 "VSync: sí"
             } else {
                 "VSync: no"
             },
             self.vsync,
+            layout.cursor,
+            layout.clicked,
         ) {
             let enabled = !self.vsync;
             self.status = match crate::storage::save_vsync(enabled) {
@@ -418,6 +431,58 @@ impl Menu {
                 }
                 Err(_) => "No se pudo guardar VSync".to_owned(),
             };
+        }
+        let disabled = Color::from_rgba(113, 132, 148, 255);
+        layout.label(
+            22.,
+            338.,
+            "Límite de FPS",
+            19.,
+            width,
+            if self.vsync { disabled } else { MINT },
+        );
+        let cell = (width - 20.) / 3.;
+        for (index, fps) in crate::storage::FPS_LIMITS.into_iter().enumerate() {
+            let item = layout.area(
+                22. + (index % 3) as f32 * (cell + 10.),
+                346. + (index / 3) as f32 * 46.,
+                cell,
+                40.,
+            );
+            let label = if fps == 0 {
+                "Sin límite".to_owned()
+            } else {
+                fps.to_string()
+            };
+            if self.vsync {
+                draw_rectangle(item.x, item.y, item.w, item.h, PANEL);
+                let color = if self.fps_limit == fps {
+                    draw_rectangle_lines(item.x, item.y, item.w, item.h, 1., disabled);
+                    disabled
+                } else {
+                    Color::from_rgba(88, 104, 119, 255)
+                };
+                fitted_text(
+                    &label,
+                    item.x + 12.,
+                    item.y + item.h * 0.64,
+                    (item.h * 0.44).min(21.),
+                    item.w - 24.,
+                    color,
+                );
+            } else if button(
+                item,
+                &label,
+                self.fps_limit == fps,
+                layout.cursor,
+                layout.clicked,
+            ) {
+                self.fps_limit = fps;
+                self.status = match crate::storage::save_fps_limit(fps) {
+                    Ok(()) => String::new(),
+                    Err(_) => "No se pudo guardar el límite de FPS".to_owned(),
+                };
+            }
         }
         if self.vsync != self.startup_vsync && self.status.is_empty() {
             layout.label(
