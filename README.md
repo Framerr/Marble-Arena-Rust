@@ -4,7 +4,7 @@ Juego 3D de plataformas con canicas. Completa circuitos originales, recoge todas
 
 ## Jugar
 
-Descarga el ZIP de Windows x64 desde la [última versión publicada](https://github.com/Framerr/Marble-Arena-Rust/releases/latest). Descomprímelo y abre `marble-arena-rust.exe`.
+Descarga el ZIP de Windows x64 desde la [última versión publicada](https://github.com/Framerr/Marble-Arena-Rust/releases/latest). Descomprímelo y abre `marble-arena-rust.exe`. Las compilaciones de desarrollo para Windows están en [GitHub Actions](https://github.com/Framerr/Marble-Arena-Rust/actions/workflows/build.yml).
 
 | Control | Acción |
 | --- | --- |
@@ -37,7 +37,7 @@ Puedes elegir la cámara desde el menú antes de jugar. En modo manual, WASD y l
 2. Comparte con los amigos la IPv4 de su equipo en la LAN, la IPv4 de Tailscale o la IPv4 que muestra Radmin VPN.
 3. Los invitados escriben o pegan esa dirección con Ctrl+V y pulsan **Unirse por IP**. El puerto predeterminado es TCP 40727 y también se puede escribir `IP:40727`.
 
-Todos deben usar la misma versión. El anfitrión debe permitir TCP 40727 en el cortafuegos para la red que esté usando. En Tailscale, los invitados deben poder alcanzar el equipo anfitrión. En Radmin VPN, deben estar en la misma red virtual. El juego admite conexiones directas por IPv4 y nombres que resuelvan a IPv4.
+Puedes usar Ctrl+A en el campo de dirección para seleccionar su contenido antes de pegar otra IP. Todos deben usar la misma versión del juego. El anfitrión debe permitir TCP 40727 en el cortafuegos para la red que esté usando. En Tailscale, los invitados deben poder alcanzar el equipo anfitrión. En Radmin VPN, deben estar en la misma red virtual. El juego admite conexiones directas por IPv4 y nombres que resuelvan a IPv4.
 
 - [Conexión entre dispositivos en Tailscale](https://tailscale.com/docs/how-to/connect-to-devices)
 - [Ayuda de Radmin VPN](https://www.radmin-vpn.com/help/)
