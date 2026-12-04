@@ -132,11 +132,8 @@ impl Marble {
         );
         self.racer.position = motion.position;
         self.ground = motion.ground;
-        if let Some(index) = motion.touched {
-            self.velocity.y = 0.;
-            self.visit_checkpoint(course, index);
-        }
-        if let Some(index) = motion.ground {
+        self.velocity = motion.velocity_step / STEP;
+        if let Some(index) = self.ground {
             self.visit_checkpoint(course, index);
         }
 

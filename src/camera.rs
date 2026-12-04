@@ -79,6 +79,10 @@ impl CameraRig {
         }
     }
 
+    pub fn reset_follow(&mut self) {
+        self.respawns = None;
+    }
+
     pub fn follow(&mut self, local: Racer, dt: f32) -> Camera3D {
         let target = match self.mode {
             CameraMode::Fixed => vec3(

@@ -347,7 +347,7 @@ impl Menu {
     }
 }
 
-fn button(rect: Rect, label: &str, primary: bool, cursor: Vec2, clicked: bool) -> bool {
+pub fn button(rect: Rect, label: &str, primary: bool, cursor: Vec2, clicked: bool) -> bool {
     let hover = rect.contains(cursor);
     let background = match (primary, hover) {
         (true, true) => Color::from_rgba(42, 102, 98, 255),

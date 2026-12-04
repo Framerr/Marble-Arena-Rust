@@ -9,6 +9,8 @@ pub enum Surface {
     Finish,
 }
 
+pub const PLATFORM_DEPTH: f32 = 0.72;
+
 pub struct Platform {
     pub from: f32,
     pub to: f32,
@@ -21,6 +23,15 @@ pub struct Platform {
 }
 
 impl Platform {
+    pub fn corners(&self) -> [Vec3; 8] {
+        let offset = Vec3::X * self.half;
+        let near = self.point_at(self.from);
+        let far = self.point_at(self.to);
+        let [a, b, c, d] = [near - offset, near + offset, far + offset, far - offset];
+        let depth = Vec3::Y * PLATFORM_DEPTH;
+        [a, b, c, d, a - depth, b - depth, c - depth, d - depth]
+    }
+
     pub fn center_x(&self, distance: f32) -> f32 {
         self.start_x + (self.end_x - self.start_x) * self.progress(distance)
     }

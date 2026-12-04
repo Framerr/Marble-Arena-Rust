@@ -62,6 +62,7 @@ impl Scene {
     pub fn change_course(&mut self, course: &Course) {
         self.platforms = build_track(course);
         self.marbles.fill_with(|| None);
+        self.camera.reset_follow();
     }
 
     pub fn draw(&mut self, course: &Course, racers: &[Racer], local: Racer, dt: f32, sync: bool) {
@@ -239,16 +240,16 @@ fn build_track(course: &Course) -> Mesh {
         };
         let left = -pad.half;
         let right = pad.half;
-        let [a, b, c, d] = [
-            surface_point(pad, left, pad.from, 0.),
-            surface_point(pad, right, pad.from, 0.),
-            surface_point(pad, right, pad.to, 0.),
-            surface_point(pad, left, pad.to, 0.),
-        ];
-        let depth = Vec3::Y * 0.72;
+        let [a, b, c, d, e, f, g, h] = pad.corners();
         quad(&mut mesh, [a, b, c, d], top);
-        for (p, q, shade) in [(a, b, 0.62), (b, c, 0.47), (c, d, 0.62), (d, a, 0.37)] {
-            quad(&mut mesh, [p, q, q - depth, p - depth], tint(top, shade));
+        quad(&mut mesh, [h, g, f, e], tint(top, 0.34));
+        for (face, shade) in [
+            ([b, a, e, f], 0.62),
+            ([c, b, f, g], 0.47),
+            ([d, c, g, h], 0.62),
+            ([a, d, h, e], 0.37),
+        ] {
+            quad(&mut mesh, face, tint(top, shade));
         }
         let edge = match pad.kind {
             Surface::Boost => GOLD,
@@ -532,7 +533,14 @@ pub fn fitted_text(value: &str, x: f32, baseline: f32, size: f32, width: f32, co
     );
 }
 
-pub fn hud(course: &Course, local: Racer, racers: &[Racer], mode: &str, camera: CameraMode) {
+pub fn hud(
+    course: &Course,
+    local: Racer,
+    racers: &[Racer],
+    mode: &str,
+    camera: CameraMode,
+    networked: bool,
+) {
     let width = screen_width();
     let left = ((width - 32.) * 0.53).clamp(0., 330.);
     let side = ((width - 32.) * 0.42).clamp(0., 235.);
@@ -638,7 +646,7 @@ pub fn hud(course: &Course, local: Racer, racers: &[Racer], mode: &str, camera: 
         }
     }
 
-    if local.finished {
+    if local.finished && !networked {
         let panel_width = width.min(560.) - 48.;
         let x = (width - panel_width) / 2.;
         let y = screen_height() * 0.43;

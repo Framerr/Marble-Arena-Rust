@@ -1,6 +1,7 @@
 use crate::{
     course::COURSES,
     game::{DriveInput, MAX_PLAYERS, Marble, Racer},
+    round::{NO_VOTE, Phase, Round, RoundView},
 };
 use macroquad::math::vec3;
 use std::{
@@ -10,12 +11,13 @@ use std::{
 };
 
 pub const PORT: u16 = 40727;
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 const TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HEARTBEAT: Duration = Duration::from_millis(250);
 const IO_BOUND: usize = 4096;
 const RACER_SIZE: usize = 22;
+const ROUND_SIZE: usize = 7 + MAX_PLAYERS;
 
 fn invalid() -> io::Error {
     io::Error::new(
@@ -93,7 +95,7 @@ impl Wire {
         let mut parsed = 0;
         while let [low, high, rest @ ..] = &self.incoming[parsed..] {
             let length = usize::from(u16::from_le_bytes([*low, *high]));
-            if length == 0 || length > 1 + MAX_PLAYERS * RACER_SIZE {
+            if length == 0 || length > 1 + ROUND_SIZE + MAX_PLAYERS * RACER_SIZE {
                 return Err(invalid());
             }
             if rest.len() < length {
@@ -117,7 +119,7 @@ struct Peer {
 
 pub struct Host {
     listener: TcpListener,
-    course: usize,
+    round: Round,
     peers: Vec<Peer>,
     local: Marble,
     ticks: u32,
@@ -133,7 +135,7 @@ impl Host {
         listener.set_nonblocking(true)?;
         Ok(Self {
             listener,
-            course,
+            round: Round::new(course, 0),
             peers: Vec::new(),
             local: Marble::new(1, &COURSES[course]),
             ticks: 0,
@@ -159,9 +161,10 @@ impl Host {
                         continue;
                     };
                     if let Ok(wire) = Wire::new(stream) {
+                        self.round.clear_vote(id);
                         self.peers.push(Peer {
                             wire,
-                            marble: Marble::new(id, &COURSES[self.course]),
+                            marble: Marble::new(id, &COURSES[self.round.view.course]),
                             input: DriveInput::default(),
                             pulses: 0,
                             ready: false,
@@ -179,7 +182,10 @@ impl Host {
             let result = peer.wire.receive(|packet| {
                 match packet {
                     [b'J', VERSION] if !peer.ready => peer.ready = true,
-                    [b'I', buttons, low, high] if peer.ready => {
+                    [b'I', a, b, c, d, buttons, low, high] if peer.ready => {
+                        if u32::from_le_bytes([*a, *b, *c, *d]) != self.round.view.epoch {
+                            return Ok(());
+                        }
                         peer.pulses |= buttons
                             & !peer.input.buttons
                             & (crate::game::JUMP | crate::game::RESET | crate::game::RESTART);
@@ -187,6 +193,13 @@ impl Host {
                             buttons: *buttons,
                             heading: i16::from_le_bytes([*low, *high]),
                         };
+                    }
+                    [b'V', a, b, c, d, course] if peer.ready => {
+                        self.round.vote(
+                            peer.marble.racer,
+                            u32::from_le_bytes([*a, *b, *c, *d]),
+                            *course,
+                        );
                     }
                     _ => return Err(invalid()),
                 }
@@ -197,30 +210,61 @@ impl Host {
                     || !peer.ready
                     || peer
                         .wire
-                        .send(&[b'W', VERSION, id, self.course as u8])
+                        .send(&[b'W', VERSION, id, self.round.view.course as u8])
                         .is_ok())
                 && peer.wire.flush().is_ok()
         });
         Ok(())
     }
 
+    pub fn round(&self) -> RoundView {
+        self.round.view
+    }
+
+    pub fn vote(&mut self, epoch: u32, course: u8) {
+        self.round.vote(self.local.racer, epoch, course);
+    }
+
     pub fn step(&mut self, input: DriveInput) {
-        let course = &COURSES[self.course];
-        self.local.step(course, input);
-        for peer in &mut self.peers {
-            if peer.ready {
-                peer.marble.step(
-                    course,
-                    DriveInput {
-                        buttons: peer.input.buttons | std::mem::take(&mut peer.pulses),
-                        ..peer.input
-                    },
-                );
+        let old_phase = self.round.view.phase;
+        if old_phase != Phase::Voting {
+            let course = &COURSES[self.round.view.course];
+            if !self.local.racer.finished {
+                self.local.step(course, input);
+            }
+            for peer in &mut self.peers {
+                if peer.ready && !peer.marble.racer.finished {
+                    peer.marble.step(
+                        course,
+                        DriveInput {
+                            buttons: peer.input.buttons | std::mem::take(&mut peer.pulses),
+                            ..peer.input
+                        },
+                    );
+                }
+            }
+        }
+        let (connected, finished) = self.racers().fold((0, 0), |(connected, finished), racer| {
+            let bit = 1 << (racer.id - 1);
+            (
+                connected | bit,
+                finished | if racer.finished { bit } else { 0 },
+            )
+        });
+        let winner = self.round.update(connected, finished, Instant::now());
+        if let Some(course) = winner {
+            self.round = Round::new(course, self.round.view.epoch.wrapping_add(1));
+            self.local = Marble::new(1, &COURSES[course]);
+            for peer in &mut self.peers {
+                peer.marble = Marble::new(peer.marble.racer.id, &COURSES[course]);
+                peer.input = DriveInput::default();
+                peer.pulses = 0;
             }
         }
         self.ticks = self.ticks.wrapping_add(1);
-        if self.ticks.is_multiple_of(4) {
+        if winner.is_some() || old_phase != self.round.view.phase || self.ticks.is_multiple_of(4) {
             let mut packet = vec![b'S'];
+            encode_round(&mut packet, self.round.view);
             for racer in self.racers() {
                 encode_racer(&mut packet, racer);
             }
@@ -234,6 +278,7 @@ pub struct Guest {
     wire: Wire,
     pub identity: Option<(u8, usize)>,
     pub racers: Vec<Racer>,
+    pub round: Option<RoundView>,
     last_sent: Instant,
     last_input: DriveInput,
 }
@@ -261,15 +306,24 @@ impl Guest {
             wire,
             identity: None,
             racers: Vec::new(),
+            round: None,
             last_sent: Instant::now(),
             last_input: DriveInput::default(),
         })
     }
 
+    pub fn vote(&mut self, epoch: u32, course: u8) -> io::Result<()> {
+        let [a, b, c, d] = epoch.to_le_bytes();
+        self.wire.send(&[b'V', a, b, c, d, course])?;
+        self.wire.flush()
+    }
+
     pub fn poll(&mut self, input: DriveInput) -> io::Result<()> {
         if input != self.last_input || self.last_sent.elapsed() >= HEARTBEAT {
             let [low, high] = input.heading.to_le_bytes();
-            self.wire.send(&[b'I', input.buttons, low, high])?;
+            let [a, b, c, d] = self.round.map_or(0, |round| round.epoch).to_le_bytes();
+            self.wire
+                .send(&[b'I', a, b, c, d, input.buttons, low, high])?;
             self.last_input = input;
             self.last_sent = Instant::now();
         }
@@ -285,10 +339,17 @@ impl Guest {
                 }
                 [b'S', payload @ ..] if self.identity.is_some() => {
                     let (id, _) = self.identity.ok_or_else(invalid)?;
+                    let (round, payload) = decode_round(payload)?;
                     let racers = decode_racers(payload)?;
                     if !racers.iter().any(|racer| racer.id == id) {
                         return Err(invalid());
                     }
+                    if self.round.map(|current| current.epoch) != Some(round.epoch) {
+                        // Resend the current controls under the new round's epoch.
+                        self.last_sent = Instant::now() - HEARTBEAT;
+                    }
+                    self.identity = Some((id, round.course));
+                    self.round = Some(round);
                     self.racers = racers;
                 }
                 _ => return Err(invalid()),
@@ -296,6 +357,43 @@ impl Guest {
             Ok(())
         })
     }
+}
+
+fn encode_round(packet: &mut Vec<u8>, round: RoundView) {
+    packet.extend_from_slice(&round.epoch.to_le_bytes());
+    packet.extend_from_slice(&[round.course as u8, round.phase as u8, round.seconds]);
+    packet.extend_from_slice(&round.ballots);
+}
+
+fn decode_round(payload: &[u8]) -> io::Result<(RoundView, &[u8])> {
+    let Some((header, racers)) = payload.split_first_chunk::<ROUND_SIZE>() else {
+        return Err(invalid());
+    };
+    let [a, b, c, d, course, phase, seconds, ballots @ ..] = *header;
+    let phase = match phase {
+        0 => Phase::Racing,
+        1 => Phase::Grace,
+        2 => Phase::Voting,
+        _ => return Err(invalid()),
+    };
+    if usize::from(course) >= COURSES.len()
+        || seconds > 25
+        || ballots
+            .iter()
+            .any(|&vote| vote != NO_VOTE && usize::from(vote) >= COURSES.len())
+    {
+        return Err(invalid());
+    }
+    Ok((
+        RoundView {
+            epoch: u32::from_le_bytes([a, b, c, d]),
+            course: usize::from(course),
+            phase,
+            seconds,
+            ballots,
+        },
+        racers,
+    ))
 }
 
 fn encode_racer(packet: &mut Vec<u8>, racer: Racer) {
@@ -353,6 +451,75 @@ fn decode_racers(payload: &[u8]) -> io::Result<Vec<Racer>> {
 mod tests {
     use super::*;
     use crate::game::FORWARD;
+
+    #[test]
+    fn early_and_final_ballots_change_the_course_for_the_entire_room() -> io::Result<()> {
+        let start = 0;
+        let next = 4;
+        let mut host = Host::listen(start, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let mut guest = Guest::connect(&host.listener.local_addr()?.to_string())?;
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+
+        let exchange = |host: &mut Host, guest: &mut Guest| -> io::Result<()> {
+            host.poll()?;
+            for _ in 0..4 {
+                host.step(DriveInput::default());
+            }
+            host.poll()?;
+            guest.poll(DriveInput::default())?;
+            assert!(Instant::now() < deadline, "la sala no avanzó a tiempo");
+            std::thread::sleep(Duration::from_millis(2));
+            Ok(())
+        };
+
+        while guest.round.is_none() {
+            exchange(&mut host, &mut guest)?;
+        }
+        let id = guest.identity.unwrap().0;
+        host.local.racer.finished = true;
+        host.vote(0, next as u8);
+        guest.vote(0, 1)?;
+        while guest.round.unwrap().phase != Phase::Grace {
+            exchange(&mut host, &mut guest)?;
+        }
+        let grace = guest.round.unwrap();
+        assert_eq!(grace.course, start);
+        assert!(grace.seconds > 0);
+        assert_eq!(grace.ballots[0], next as u8);
+        assert_eq!(grace.ballots[usize::from(id) - 1], NO_VOTE);
+        host.step(crate::game::RESET.into());
+        assert!(host.local.racer.finished);
+
+        host.peers[0].marble.racer.finished = true;
+        while guest.round.unwrap().phase != Phase::Voting {
+            exchange(&mut host, &mut guest)?;
+        }
+        assert_eq!(guest.round.unwrap().seconds, 8);
+        guest.vote(42, next as u8)?;
+        exchange(&mut host, &mut guest)?;
+        assert_eq!(host.round().epoch, 0);
+        guest.vote(0, next as u8)?;
+        while guest.round.unwrap().epoch == 0 {
+            exchange(&mut host, &mut guest)?;
+        }
+        assert_eq!(host.round().course, next);
+        assert_eq!(guest.identity, Some((id, next)));
+        assert_eq!(guest.round.unwrap().phase, Phase::Racing);
+        assert_eq!(guest.round.unwrap().ballots, [NO_VOTE; MAX_PLAYERS]);
+        assert!(
+            guest
+                .racers
+                .iter()
+                .all(|racer| !racer.finished && racer.ticks == 0)
+        );
+        assert!(
+            guest
+                .racers
+                .iter()
+                .all(|racer| (racer.position.z - COURSES[next].start().z).abs() < 0.001)
+        );
+        Ok(())
+    }
 
     #[test]
     fn tap_between_host_ticks_still_jumps_on_the_selected_course() -> io::Result<()> {

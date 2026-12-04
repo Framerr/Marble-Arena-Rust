@@ -42,6 +42,10 @@ Puedes usar Ctrl+A en el campo de dirección para seleccionar su contenido antes
 - [Conexión entre dispositivos en Tailscale](https://tailscale.com/docs/how-to/connect-to-devices)
 - [Ayuda de Radmin VPN](https://www.radmin-vpn.com/help/)
 
+### Votar el siguiente circuito
+
+El selector aparece cuando terminas tu vuelta y puedes votar mientras los demás siguen jugando. Al terminar la mitad de la sala o más, los jugadores que siguen en pista tienen hasta 25 segundos para llegar a meta. La votación final dura hasta 8 segundos y se abre en cuanto todos terminan o vence ese margen. El mapa cambia al instante en cuanto ha votado toda la sala. En caso de empate, la elección sigue el orden de los circuitos a partir del siguiente al actual.
+
 ## Desarrollo
 
 Con Rust estable:
@@ -56,7 +60,8 @@ En Linux, la ventana requiere una sesión gráfica X11 o Wayland con XWayland y 
 
 - `src/course.rs` define los circuitos y sus plataformas.
 - `src/game.rs` aplica los controles y las reglas de carrera a 120 Hz.
-- `src/physics.rs` calcula el primer contacto con el suelo durante cada desplazamiento.
+- `src/physics.rs` detecta el contacto de la canica con las caras y aristas visibles de las plataformas.
+- `src/round.rs` gestiona los plazos, los votos y el cambio de circuito.
 - `src/net.rs` implementa la conexión TCP y sincroniza el estado desde el anfitrión a 30 Hz.
 - `src/view.rs` dibuja la geometría, sigue las canicas y muestra los tiempos con [Macroquad](https://docs.rs/macroquad/0.4.16/macroquad/).
 - `src/camera.rs` gestiona la cámara fija y la órbita manual.
