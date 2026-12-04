@@ -11,6 +11,7 @@ use macroquad::prelude::*;
 pub struct Spectator {
     minimized: bool,
     watching: Option<u8>,
+    opened: Option<f64>,
 }
 
 impl Spectator {
@@ -58,6 +59,7 @@ pub fn draw(
     local: Racer,
     racers: &[Racer],
     spectator: &mut Spectator,
+    reduced: bool,
 ) -> Option<u8> {
     let count = racers.iter().filter(|racer| racer.finished).count();
     let eliminated = racers.iter().filter(|racer| racer.eliminated()).count();
@@ -86,6 +88,7 @@ pub fn draw(
                 TEXT,
             );
         }
+        spectator.opened = None;
         return None;
     }
 
@@ -122,6 +125,8 @@ pub fn draw(
             clicked,
         ) {
             spectator.minimized = false;
+            spectator.opened = None;
+            crate::navigation::reset();
         }
         if players_left > 1 {
             if button(
@@ -157,7 +162,14 @@ pub fn draw(
         .iter()
         .filter(|racer| round.ballots[usize::from(racer.id) - 1] != NO_VOTE)
         .count();
-    draw_rectangle(x, y, width, height, PANEL);
+    let now = get_time();
+    let start = *spectator.opened.get_or_insert(now);
+    let progress = if reduced {
+        1.
+    } else {
+        ((now - start) / 0.17).clamp(0., 1.) as f32
+    };
+    draw_rectangle(x, y + (1. - progress) * 8., width, height, PANEL);
     draw_rectangle(x, y, width, 3., MINT);
     fitted_text(
         "Vota el próximo circuito",
@@ -201,6 +213,7 @@ pub fn draw(
         )
     {
         spectator.minimized = true;
+        crate::navigation::reset();
         return None;
     }
     let gap = 8.;

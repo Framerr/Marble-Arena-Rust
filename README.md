@@ -18,7 +18,9 @@ Descarga el ZIP de Windows x64 desde la [última versión publicada](https://git
 | Rueda | Acercar o alejar la cámara manual |
 | Esc | Volver al menú |
 
-Puedes elegir la cámara desde el menú antes de jugar. En modo manual, el juego captura y oculta el cursor mientras conduces. C lo libera al volver a cámara fija. Los menús y la votación recuperan el cursor. En modo manual, WASD y las flechas se orientan según el giro de la cámara. Las flechas naranjas aceleran al avanzar. Si caes, conservas las estrellas y el tiempo sigue contando. Cada canica recoge sus propias estrellas. Las canicas activas chocan en multijugador.
+Puedes elegir la cámara desde el menú antes de jugar. En modo manual, el juego captura y oculta el cursor mientras conduces. C lo libera al volver a cámara fija. Los menús y la votación recuperan el cursor. En modo manual, WASD y las flechas se orientan según el giro de la cámara. Las flechas naranjas aceleran al avanzar. Si caes, conservas las estrellas y el tiempo sigue contando. Cada canica recoge sus propias estrellas. Las canicas activas se empujan suavemente en Clásica y rebotan con más fuerza en Tres vidas.
+
+En los menús y la votación puedes usar las flechas y **Enter**. En **Ajustes**, el movimiento reducido elimina los adornos animados y conserva las señales fijas y el sonido.
 
 ## Circuitos
 
@@ -31,7 +33,7 @@ Puedes elegir la cámara desde el menú antes de jugar. En modo manual, el juego
 | Forja suspendida | Avanzado | Caída controlada y salto al segundo rellano |
 | Observatorio cenital | Avanzado | Viaducto estrecho y el salto más largo |
 
-En **Acueducto bifurcado**, el entrenamiento guarda el mejor tiempo local y compara el parcial al reunirse las rutas con el de esa misma vuelta. Pulsa **Mayús+R** para reintentar desde la salida o **R** tras llegar a meta.
+En **Acueducto bifurcado**, el entrenamiento guarda el mejor tiempo local y compara el parcial al reunirse las rutas con el de esa misma vuelta. El fantasma de tu mejor vuelta se puede ocultar con **G**. Pulsa **Mayús+R** para reintentar desde la salida o **R** tras llegar a meta.
 
 ## Jugar en red
 

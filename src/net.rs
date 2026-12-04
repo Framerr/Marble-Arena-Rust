@@ -12,12 +12,12 @@ use std::{
 };
 
 pub const PORT: u16 = 40727;
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
 const TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HEARTBEAT: Duration = Duration::from_millis(250);
 const IO_BOUND: usize = 4096;
-const RACER_SIZE: usize = 28;
+const RACER_SIZE: usize = 33;
 const UNLIMITED_LIVES: u8 = u8::MAX;
 const ROUND_SIZE: usize = 7 + MAX_PLAYERS;
 
@@ -479,6 +479,7 @@ fn encode_racer(packet: &mut Vec<u8>, racer: Racer) {
     packet.extend_from_slice(&racer.respawns.to_le_bytes());
     packet.push(racer.lives.unwrap_or(UNLIMITED_LIVES));
     encode_camera(packet, racer.camera);
+    packet.extend_from_slice(&racer.effects);
 }
 
 fn decode_racers(payload: &[u8]) -> io::Result<Vec<Racer>> {
@@ -519,7 +520,8 @@ fn decode_racers(payload: &[u8]) -> io::Result<Vec<Racer>> {
                 finished: record[19] != 0,
                 respawns: u16::from_le_bytes([record[20], record[21]]),
                 lives: (record[22] != UNLIMITED_LIVES).then_some(record[22]),
-                camera: decode_camera(&record[23..])?,
+                camera: decode_camera(&record[23..28])?,
+                effects: record[28..].try_into().expect("fixed effects length"),
             })
         })
         .collect()

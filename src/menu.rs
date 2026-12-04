@@ -99,9 +99,9 @@ impl Layout {
         )
     }
 
-    fn title(&self, title: &str) {
+    fn title(&self, title: &str, progress: f32) {
         let pad = self.area(0., 0., self.width, 520.);
-        draw_rectangle(pad.x, pad.y, pad.w, pad.h, PANEL);
+        draw_rectangle(pad.x, pad.y + (1. - progress) * 8., pad.w, pad.h, PANEL);
         draw_rectangle(pad.x, pad.y, pad.w, 3., MINT);
         self.label(22., 66., title, 36., self.width - 44., TEXT);
     }
@@ -124,6 +124,8 @@ pub struct Menu {
     mode: RaceMode,
     preview: view::Scene,
     pub camera: CameraMode,
+    reduced: bool,
+    page_started: f64,
     address: Address,
     editing: bool,
     connecting: Option<Receiver<io::Result<Guest>>>,
@@ -138,6 +140,8 @@ impl Menu {
             mode: RaceMode::Classic,
             preview: view::Scene::new(&COURSES[0], -4.5),
             camera: CameraMode::default(),
+            reduced: false,
+            page_started: get_time(),
             address: Address::default(),
             editing: false,
             connecting: None,
@@ -159,6 +163,7 @@ impl Menu {
             position: course.start() + vec3(1.4, RADIUS, 0.9),
             ..Racer::default()
         };
+        self.preview.reduced = self.reduced;
         self.preview
             .draw(course, &[marble], marble, dt, false, None);
 
@@ -170,10 +175,17 @@ impl Menu {
             Page::Join => "Unirse por IP",
             Page::Settings => "Ajustes",
         };
-        layout.title(title);
+        let progress = if self.reduced {
+            1.
+        } else {
+            ((get_time() - self.page_started) / 0.17).clamp(0., 1.) as f32
+        };
+        layout.title(title, progress);
+        crate::navigation::begin(!self.editing);
         if self.page != Page::Home
             && (layout.action(463., "Volver", false) || is_key_pressed(KeyCode::Escape))
         {
+            crate::navigation::end();
             self.go_to(Page::Home);
             return None;
         }
@@ -202,11 +214,14 @@ impl Menu {
                 Color::from_rgba(255, 170, 140, 255),
             );
         }
+        crate::navigation::end();
         game
     }
 
     fn go_to(&mut self, page: Page) {
         self.page = page;
+        self.page_started = get_time();
+        crate::navigation::reset();
         self.status.clear();
         self.editing = false;
         self.address.selected = false;
@@ -273,7 +288,7 @@ impl Menu {
             let hint = if self.mode == RaceMode::ThreeLives {
                 "Tres vidas por circuito. Cada caída o vuelta al control gasta una."
             } else {
-                "Vidas ilimitadas. Las canicas pueden chocar en ambos modos."
+                "Vidas ilimitadas y contacto suave entre canicas."
             };
             layout.label(22., 374., hint, 17., width, MUTED);
         }
@@ -291,7 +306,7 @@ impl Menu {
         } else {
             Session::Solo(Marble::new(1, course))
         };
-        let play = Play::new(session, self.course, self.camera);
+        let play = Play::new(session, self.course, self.camera, self.reduced);
         self.go_to(Page::Home);
         Some(play)
     }
@@ -331,12 +346,28 @@ impl Menu {
             width,
             MUTED,
         );
+        if layout.action(
+            290.,
+            if self.reduced {
+                "Movimiento reducido: sí"
+            } else {
+                "Movimiento reducido: no"
+            },
+            self.reduced,
+        ) {
+            self.reduced = !self.reduced;
+        }
     }
 
     fn try_connection(&mut self) -> Option<Play> {
         match self.connecting.as_ref()?.try_recv() {
             Ok(Ok(guest)) => {
-                let play = Play::new(Session::Guest(guest), self.course, self.camera);
+                let play = Play::new(
+                    Session::Guest(guest),
+                    self.course,
+                    self.camera,
+                    self.reduced,
+                );
                 self.go_to(Page::Home);
                 Some(play)
             }
@@ -364,8 +395,11 @@ impl Menu {
             MINT,
         );
         let field = layout.area(22., 142., layout.width - 44., 48.);
-        if layout.clicked {
-            self.editing = field.contains(layout.cursor) && self.connecting.is_none();
+        let (focused, keyboard_field) =
+            crate::navigation::button(field, layout.clicked && field.contains(layout.cursor));
+        if layout.clicked || keyboard_field {
+            self.editing =
+                (field.contains(layout.cursor) || keyboard_field) && self.connecting.is_none();
             self.address.selected = false;
         }
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
@@ -400,7 +434,7 @@ impl Menu {
             field.w,
             field.h,
             1.,
-            if self.editing { MINT } else { MUTED },
+            if self.editing || focused { MINT } else { MUTED },
         );
         let (display, color) = if self.address.value.is_empty() {
             ("IP del anfitrión · Ctrl+V", MUTED)
@@ -431,7 +465,9 @@ impl Menu {
             if joining { "Conectando…" } else { "Unirse" },
             !joining,
         );
-        if !joining && (submit || (self.editing && is_key_pressed(KeyCode::Enter))) {
+        if !joining
+            && (submit || (self.editing && !keyboard_field && is_key_pressed(KeyCode::Enter)))
+        {
             if self.address.value.is_empty() {
                 self.status = "Introduce la IP del anfitrión.".to_owned();
             } else {
@@ -450,6 +486,7 @@ impl Menu {
 
 pub fn button(rect: Rect, label: &str, primary: bool, cursor: Vec2, clicked: bool) -> bool {
     let hover = rect.contains(cursor);
+    let (focused, keyboard) = crate::navigation::button(rect, hover && clicked);
     let background = match (primary, hover) {
         (true, true) => Color::from_rgba(42, 102, 98, 255),
         (true, false) => Color::from_rgba(26, 71, 72, 255),
@@ -477,7 +514,17 @@ pub fn button(rect: Rect, label: &str, primary: bool, cursor: Vec2, clicked: boo
         rect.w - 24.,
         if primary { MINT } else { TEXT },
     );
-    hover && clicked
+    if focused {
+        draw_rectangle_lines(
+            rect.x + 2.,
+            rect.y + 2.,
+            (rect.w - 4.).max(0.),
+            (rect.h - 4.).max(0.),
+            2.,
+            WHITE,
+        );
+    }
+    (hover && clicked) || keyboard
 }
 
 #[cfg(test)]

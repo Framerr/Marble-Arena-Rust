@@ -1,8 +1,8 @@
 [package]
 name = "marble-arena-rust"
-version = "0.0.6"
+version = "0.0.7"
 edition = "2024"
 publish = false
 
 [dependencies]
-macroquad = "=0.4.16"
+macroquad = { version = "=0.4.16", features = ["audio"] }

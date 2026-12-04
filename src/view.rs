@@ -50,6 +50,9 @@ pub struct Scene {
     pub camera: CameraRig,
     spectator_camera: CameraRig,
     watched: Option<u8>,
+    feedback: crate::feedback::Feedback,
+    pub reduced: bool,
+    pub ghost: Option<Vec3>,
 }
 
 impl Scene {
@@ -60,6 +63,9 @@ impl Scene {
             camera: CameraRig::new(camera_offset),
             spectator_camera: CameraRig::new(0.),
             watched: None,
+            feedback: crate::feedback::Feedback::default(),
+            reduced: false,
+            ghost: None,
         }
     }
 
@@ -69,6 +75,15 @@ impl Scene {
         self.camera.reset_follow();
         self.spectator_camera.reset_follow();
         self.watched = None;
+        self.feedback = crate::feedback::Feedback::default();
+    }
+
+    pub fn star_pulse(&self) -> f32 {
+        if self.reduced {
+            0.
+        } else {
+            self.feedback.star_pulse
+        }
     }
 
     pub fn draw(
@@ -100,13 +115,52 @@ impl Scene {
         draw_environment(course);
         draw_mesh(&self.platforms);
         draw_landing_gates(course);
+        if !self.reduced {
+            let mut arrows = Mesh {
+                vertices: Vec::new(),
+                indices: Vec::new(),
+                texture: None,
+            };
+            for pad in course
+                .platforms
+                .iter()
+                .filter(|pad| pad.kind == Surface::Boost)
+            {
+                let mut distance = pad.from + (t * 3.).rem_euclid(1.0);
+                while distance + 0.7 < pad.to {
+                    chevron(&mut arrows, pad, 0., distance, pad.half * 0.35, GOLD);
+                    distance += 1.;
+                }
+            }
+            for vertex in &mut arrows.vertices {
+                vertex.position.y += 0.016;
+            }
+            draw_mesh(&arrows);
+        }
+        self.feedback
+            .draw(point_of_view, course.stars, dt, self.reduced);
         for (index, star) in course.stars.iter().enumerate() {
             if point_of_view.stars & (1 << index) == 0 {
                 draw_star(
-                    *star + Vec3::Y * ((t * 3. + index as f32).sin() * 0.12 + 0.12),
-                    t * 1.8,
+                    *star
+                        + Vec3::Y
+                            * if self.reduced {
+                                0.12
+                            } else {
+                                (t * 3. + index as f32).sin() * 0.12 + 0.12
+                            },
+                    if self.reduced { 0. } else { t * 1.8 },
                 );
             }
+        }
+        if let Some(ghost) = self.ghost {
+            draw_sphere(
+                ghost,
+                RADIUS * 0.93,
+                None,
+                Color::from_rgba(164, 242, 255, 74),
+            );
+            draw_sphere_wires(ghost, RADIUS, None, Color::from_rgba(164, 242, 255, 132));
         }
         let mut present = [false; MAX_PLAYERS];
         for racer in racers.iter().filter(|racer| !racer.eliminated()) {
@@ -231,6 +285,47 @@ fn draw_environment(course: &Course) {
     let column = mix(base, accent, 0.14);
     let trim = mix(base, accent, 0.22);
     draw_plane(vec3(0., -13., -55.), vec2(155., 190.), None, fog);
+    if course.name == "Jardines elevados" {
+        for row in 0..10 {
+            let z = 2. - row as f32 * 9.;
+            for side in [-1., 1.] {
+                let x = side * (13. + (row % 3) as f32);
+                draw_cube(vec3(x, -10., z), vec3(7., 4., 7.), None, column);
+                draw_cube(vec3(x, -7.8, z), vec3(7., 0.4, 7.), None, trim);
+                draw_cube(vec3(x, -6.3, z), vec3(0.7, 3.2, 0.7), None, column);
+                draw_sphere(vec3(x, -4.4, z), 2.3, None, mix(column, accent, 0.27));
+            }
+        }
+        return;
+    }
+    if course.name == "Observatorio cenital" {
+        for row in 0..7 {
+            let z = -8. - row as f32 * 15.;
+            let x = if row % 2 == 0 { 14. } else { -16. };
+            draw_cube(vec3(x, -7.5, z), vec3(4., 10., 4.), None, column);
+            draw_sphere(vec3(x, -1.5, z), 3.3, None, trim);
+            draw_sphere_wires(vec3(x, -1.5, z), 3.4, None, mix(trim, accent, 0.36));
+        }
+        return;
+    }
+    if course.name == "Acueducto bifurcado" {
+        for pad in &course.platforms[2..5] {
+            let mut distance = pad.from + 0.8;
+            while distance < pad.to - 0.2 {
+                let at = pad.point_at(distance);
+                for side in [-1., 1.] {
+                    // Exterior stone buttresses follow the bridge edge below the playable surface.
+                    draw_cube(
+                        at + vec3(side * (pad.half - 0.15), -0.65, 0.),
+                        vec3(0.55, 1.1, 0.48),
+                        None,
+                        trim,
+                    );
+                }
+                distance += 1.45;
+            }
+        }
+    }
     for n in 0..25 {
         let z = 10. - n as f32 * 6.;
         let x = 12. + (n % 4) as f32 * 3.7;
@@ -264,6 +359,14 @@ fn build_track(course: &Course) -> Mesh {
             Surface::Start | Surface::Finish => mix(INK, accent, 0.51),
             Surface::Boost => Color::from_rgba(139, 77, 45, 255),
             Surface::Checkpoint => mix(INK, accent, 0.65),
+            Surface::Track
+                if course.name == "Acueducto bifurcado"
+                    && pad.from >= 19.
+                    && pad.to <= 51.
+                    && pad.center_x(pad.from) < 0. =>
+            {
+                Color::from_rgba(87, 94, 97, 255)
+            }
             Surface::Track => mix(INK, accent, 0.38),
         };
         let left = -pad.half;
@@ -573,7 +676,7 @@ pub fn hud(
     mode: &str,
     camera: CameraMode,
     (networked, compact_vote): (bool, bool),
-    watch: Option<Racer>,
+    (watch, star_pulse): (Option<Racer>, f32),
 ) {
     let width = screen_width();
     let left = ((width - 32.) * 0.53).clamp(0., 330.);
@@ -600,7 +703,14 @@ pub fn hud(
             course.stars.len()
         )
     };
-    fitted_text(&status, 32., 104., 18., left - 32., GOLD);
+    fitted_text(
+        &status,
+        32.,
+        104.,
+        18. + star_pulse * 2.,
+        left - 32.,
+        mix(GOLD, WHITE, star_pulse * 0.65),
+    );
 
     if !local.retired()
         && course.name == "Acueducto bifurcado"

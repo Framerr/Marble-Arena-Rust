@@ -5,8 +5,10 @@
 
 mod camera;
 mod course;
+mod feedback;
 mod game;
 mod menu;
+mod navigation;
 mod net;
 mod physics;
 mod records;
@@ -46,9 +48,10 @@ impl Drop for Play {
 }
 
 impl Play {
-    fn new(session: Session, course: usize, camera_mode: CameraMode) -> Self {
+    fn new(session: Session, course: usize, camera_mode: CameraMode, reduced: bool) -> Self {
         let mut scene = view::Scene::new(&COURSES[course], 0.);
         scene.camera.mode = camera_mode;
+        scene.reduced = reduced;
         let records = (matches!(session, Session::Solo(_))
             && COURSES[course].name == "Acueducto bifurcado")
             .then(records::Records::load);
@@ -159,6 +162,12 @@ impl Play {
             if voting || local.retired() {
                 self.scene.camera.release_cursor();
             }
+            if let Some(records) = &mut self.records {
+                if is_key_pressed(KeyCode::G) {
+                    records.ghost_visible = !records.ghost_visible;
+                }
+                self.scene.ghost = records.ghost_at(local.ticks);
+            }
             self.scene.draw(course, &racers, local, dt, sync, watch);
             view::hud(
                 course,
@@ -167,14 +176,25 @@ impl Play {
                 &mode,
                 self.scene.camera.mode,
                 (round.is_some(), voting && !self.spectator.is_minimized()),
-                watch,
+                (watch, self.scene.star_pulse()),
             );
             if let Some(records) = &self.records {
-                records.draw();
+                records.draw(self.scene.reduced);
             }
-            if let Some(round) = round
-                && let Some(choice) = vote_view::draw(round, local, &racers, &mut self.spectator)
-            {
+            if voting {
+                navigation::begin(true);
+            }
+            let choice = round.and_then(|round| {
+                vote_view::draw(
+                    round,
+                    local,
+                    &racers,
+                    &mut self.spectator,
+                    self.scene.reduced,
+                )
+            });
+            navigation::end();
+            if let Some((round, choice)) = round.zip(choice) {
                 match &mut self.session {
                     Session::Host(host) => host.vote(round.epoch, choice),
                     Session::Guest(guest) => guest.vote(round.epoch, choice)?,
@@ -256,6 +276,7 @@ fn window() -> Conf {
 #[macroquad::main(window)]
 async fn main() {
     prevent_quit();
+    feedback::init().await;
     let mut menu = Menu::new();
     let mut play: Option<Play> = None;
     loop {
@@ -265,6 +286,7 @@ async fn main() {
         let dt = get_frame_time().max(0.);
         if let Some(session) = &mut play {
             if is_key_pressed(KeyCode::Escape) {
+                navigation::reset();
                 play = None;
             } else {
                 let result = session.frame(dt);

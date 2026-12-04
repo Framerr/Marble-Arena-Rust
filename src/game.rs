@@ -83,6 +83,7 @@ pub struct Racer {
     pub respawns: u16,
     pub lives: Option<u8>,
     pub camera: CameraSettings,
+    pub effects: [u8; 5],
 }
 
 impl Racer {
@@ -193,12 +194,14 @@ impl Marble {
         {
             let respawns = self.racer.respawns.wrapping_add(1);
             let camera = self.racer.camera;
+            let effects = self.racer.effects;
             *self = if self.networked {
                 Self::multiplayer(self.racer.id, course, RaceMode::Classic)
             } else {
                 Self::new(self.racer.id, course)
             };
             self.racer.camera = camera;
+            self.racer.effects = effects;
             self.racer.respawns = respawns;
             self.previous_buttons = buttons;
             return;
@@ -217,8 +220,12 @@ impl Marble {
 
         let old = self.racer.position;
         let ground = self.ground;
+        if ground.is_some() && pressed & BRAKE != 0 && self.velocity.length() > 2. {
+            self.racer.effects[3] = self.racer.effects[3].wrapping_add(1);
+        }
         self.drive(course, input);
         let jumped = self.update_vertical(course, pressed);
+        let impact = -self.velocity.y;
         let motion = move_marble(
             course.platforms,
             old,
@@ -227,6 +234,10 @@ impl Marble {
         );
         self.racer.position = motion.position;
         self.ground = motion.ground;
+        if ground.is_none() && self.ground.is_some() && impact > 1.5 {
+            self.racer.effects[0] = self.racer.effects[0].wrapping_add(1);
+            self.racer.effects[4] = (impact * 10.).min(255.) as u8;
+        }
         self.velocity = motion.velocity_step / STEP;
         if let Some(index) = self.ground {
             self.visit_checkpoint(course, index);
@@ -269,7 +280,12 @@ impl Marble {
         other.displace(course, correction);
         let approaching = (self.velocity - other.velocity).dot(normal);
         if approaching > 0. {
-            let impulse = normal * (approaching * 0.675);
+            let strength = if self.racer.lives.is_some() {
+                0.675
+            } else {
+                0.5
+            };
+            let impulse = normal * (approaching * strength);
             self.velocity = (self.velocity - impulse).clamp_length_max(32.);
             other.velocity = (other.velocity + impulse).clamp_length_max(32.);
         }
@@ -298,6 +314,9 @@ impl Marble {
             .ground
             .is_some_and(|index| course.platforms[index].kind == Surface::Boost);
         if on_boost && direction.z < -0.15 && buttons & BRAKE == 0 {
+            if horizontal.z > -19. {
+                self.racer.effects[1] = self.racer.effects[1].wrapping_add(1);
+            }
             horizontal.z = horizontal.z.min(-20.);
         }
         horizontal = horizontal.clamp_length_max(21.);
@@ -333,6 +352,7 @@ impl Marble {
     fn visit_checkpoint(&mut self, course: &Course, index: usize) {
         if index > self.checkpoint && course.platforms[index].kind == Surface::Checkpoint {
             self.checkpoint = index;
+            self.racer.effects[2] = self.racer.effects[2].wrapping_add(1);
         }
     }
 }
@@ -364,12 +384,12 @@ mod tests {
             },
             Route {
                 course: 2,
-                pads: &[0, 1, 2, 3, 4, 8, 9, 10],
+                pads: &[0, 1, 2, 3, 4, 8, 9, 12],
                 jumps: &[],
             },
             Route {
                 course: 2,
-                pads: &[0, 1, 5, 6, 7, 8, 9, 10],
+                pads: &[0, 1, 5, 6, 7, 8, 9, 12],
                 jumps: &[25.8],
             },
             Route {
@@ -494,7 +514,7 @@ mod tests {
         second.velocity = vec3(-8., 0., 0.);
         first.collide(&mut second, course);
         assert!(first.racer.position.distance(second.racer.position) >= 2. * RADIUS - 0.001);
-        assert!(first.velocity.x < 0. && second.velocity.x > 0.);
+        assert!(first.velocity.x.abs() < 0.01 && second.velocity.x.abs() < 0.01);
         second.racer.finished = true;
         second.racer.position = first.racer.position;
         let position = first.racer.position;

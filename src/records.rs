@@ -29,6 +29,10 @@ pub struct Records {
     delta: Option<i64>,
     improved: bool,
     save_error: bool,
+    recording: Vec<(u32, Vec3)>,
+    ghost: Vec<(u32, Vec3)>,
+    pub ghost_visible: bool,
+    improved_at: Option<f64>,
 }
 
 impl Records {
@@ -43,10 +47,13 @@ impl Records {
                 })
         };
         let path = base.map(|path| path.join("MarbleArenaRust").join("acueducto-v1.txt"));
-        let best = path
+        let saved = path
             .as_ref()
+            .filter(|path| fs::metadata(path).is_ok_and(|meta| meta.len() <= 2_000_000))
             .and_then(|path| fs::read_to_string(path).ok())
-            .and_then(|value| Time::parse(&value));
+            .unwrap_or_default();
+        let best = saved.lines().next().and_then(Time::parse);
+        let ghost = best.map_or_else(Vec::new, |time| decode_ghost(&saved, time.finish));
         Self {
             path,
             best,
@@ -54,17 +61,32 @@ impl Records {
             delta: None,
             improved: false,
             save_error: false,
+            recording: Vec::new(),
+            ghost,
+            ghost_visible: true,
+            improved_at: None,
         }
     }
 
     pub fn observe(&mut self, marble: &Marble) {
         let racer = marble.racer;
         if racer.ticks == 0 {
+            self.recording.clear();
+            self.improved_at = None;
             self.split = None;
             self.delta = None;
             self.improved = false;
             self.save_error = false;
             return;
+        }
+        if self.recording.len() < 30_000
+            && self
+                .recording
+                .last()
+                .is_none_or(|(tick, _)| racer.ticks >= tick.saturating_add(4))
+            && !racer.finished
+        {
+            self.recording.push((racer.ticks, racer.position));
         }
         if marble.checkpoint_reached() && self.split.is_none() {
             self.split = Some(racer.ticks);
@@ -81,6 +103,8 @@ impl Records {
                 split,
             };
             self.best = Some(time);
+            self.ghost.clone_from(&self.recording);
+            self.improved_at = Some(get_time());
             self.improved = true;
             self.save_error = self.store(time).is_err();
         }
@@ -93,13 +117,44 @@ impl Records {
             .ok_or_else(|| std::io::Error::other("Sin carpeta de datos"))?;
         fs::create_dir_all(path.parent().expect("record directory"))?;
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&temp, format!("{} {}\n", time.finish, time.split))?;
+        use std::fmt::Write as _;
+        let mut content = format!("{} {}\n", time.finish, time.split);
+        for &(tick, position) in &self.ghost {
+            writeln!(
+                content,
+                "{tick} {:.4} {:.4} {:.4}",
+                position.x, position.y, position.z
+            )
+            .expect("formatting into a string cannot fail");
+        }
+        fs::write(&temp, content)?;
         fs::rename(temp, path)
     }
 
-    pub fn draw(&self) {
+    pub fn ghost_at(&self, tick: u32) -> Option<Vec3> {
+        if !self.ghost_visible || tick == 0 || self.improved || tick > self.ghost.last()?.0 {
+            return None;
+        }
+        let index = self.ghost.partition_point(|(sample, _)| *sample <= tick);
+        match (
+            index.checked_sub(1).and_then(|i| self.ghost.get(i)),
+            self.ghost.get(index),
+        ) {
+            (Some(&(a, from)), Some(&(b, to))) if from.distance_squared(to) < 9. => {
+                Some(from.lerp(to, (tick - a) as f32 / (b - a) as f32))
+            }
+            (Some(&(_, position)), _) | (None, Some(&(_, position))) => Some(position),
+            _ => None,
+        }
+    }
+
+    pub fn draw(&self, reduced: bool) {
         let width = (screen_width() * 0.48).min(330.);
-        draw_rectangle(16., 158., width, 54., PANEL);
+        draw_rectangle(16., 158., width, 74., PANEL);
+        if !reduced && let Some(start) = self.improved_at {
+            let alpha = (1. - ((get_time() - start) / 0.6) as f32).clamp(0., 1.);
+            draw_rectangle_lines(16., 158., width, 74., 2., Color { a: alpha, ..MINT });
+        }
         let headline = match self.best {
             Some(best) if self.improved && self.save_error => {
                 format!("Récord de sesión  {}", time_label(best.finish))
@@ -123,7 +178,48 @@ impl Records {
             };
             fitted_text(&label, 28., 202., 16., width - 24., TEXT);
         }
+        if !self.ghost.is_empty() {
+            fitted_text(
+                if self.ghost_visible {
+                    "G · Ocultar fantasma"
+                } else {
+                    "G · Mostrar fantasma"
+                },
+                28.,
+                222.,
+                15.,
+                width - 24.,
+                TEXT,
+            );
+        }
     }
+}
+
+fn decode_ghost(saved: &str, finish: u32) -> Vec<(u32, Vec3)> {
+    let mut samples = Vec::new();
+    for line in saved.lines().skip(1).take(30_000) {
+        let mut values = line.split_whitespace();
+        let sample = (|| {
+            let tick = values.next()?.parse::<u32>().ok()?;
+            let position = vec3(
+                values.next()?.parse().ok()?,
+                values.next()?.parse().ok()?,
+                values.next()?.parse().ok()?,
+            );
+            (tick > 0
+                && tick <= finish
+                && position.is_finite()
+                && position.abs().max_element() < 1024.
+                && samples.last().is_none_or(|(previous, _)| tick > *previous)
+                && values.next().is_none())
+            .then_some((tick, position))
+        })();
+        let Some(sample) = sample else {
+            return Vec::new();
+        };
+        samples.push(sample);
+    }
+    samples
 }
 
 #[cfg(test)]
@@ -134,5 +230,7 @@ mod tests {
         assert!(Time::parse("700 420\n").is_some());
         assert!(Time::parse("700 701").is_none());
         assert!(Time::parse("700 0").is_none());
+        assert_eq!(decode_ghost("700 420\n1 0 2 3\n5 1 2 3", 700).len(), 2);
+        assert!(decode_ghost("700 420\n2 NaN 0 0", 700).is_empty());
     }
 }

@@ -214,6 +214,8 @@ pub static COURSES: [Course; 6] = [
             pad(2.4, 4.6, 33., 51., 0., Track),
             pad(0., 12., 51., 64., 0., Checkpoint),
             slope([0., -3.], 5.8, [64., 78.], [0., 1.7]),
+            pad(-7.18, 0.24, 29.3, 38.7, 1.08, Track),
+            pad(-3.42, 0.24, 29.3, 38.7, 1.08, Track),
             pad(-3., 8., 78., 89., 1.7, Finish),
         ],
         launches: &[Launch::jump(6, 7)],
