@@ -168,6 +168,12 @@ impl Marble {
         self.jump_buffer = 0;
     }
 
+    pub fn credit_elapsed(&mut self, ticks: u32) {
+        if self.running && !self.racer.retired() {
+            self.racer.ticks = self.racer.ticks.saturating_add(ticks);
+        }
+    }
+
     pub fn step(&mut self, course: &Course, input: DriveInput) {
         if self.racer.eliminated() {
             return;

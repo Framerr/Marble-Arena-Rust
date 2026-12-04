@@ -50,7 +50,7 @@ impl CameraSettings {
 
 pub struct CameraRig {
     pub mode: CameraMode,
-    last_cursor: Option<Vec2>,
+    captured: bool,
     yaw: f32,
     pitch: f32,
     zoom: f32,
@@ -63,7 +63,7 @@ impl CameraRig {
     pub fn new(preview_offset: f32) -> Self {
         Self {
             mode: CameraMode::Fixed,
-            last_cursor: None,
+            captured: false,
             yaw: 0.,
             pitch: 0.55,
             zoom: 11.,
@@ -73,26 +73,34 @@ impl CameraRig {
         }
     }
 
-    pub fn read_controls(&mut self) {
+    pub fn release_cursor(&mut self) {
+        if self.captured {
+            set_cursor_grab(false);
+            show_mouse(true);
+            self.captured = false;
+        }
+    }
+
+    pub fn read_controls(&mut self, can_capture: bool) {
         if is_key_pressed(KeyCode::C) {
             self.mode = self.mode.toggled();
-            self.respawns = None;
-            self.last_cursor = None;
+            self.reset_follow();
         }
-        if self.mode == CameraMode::Manual {
-            let cursor = Vec2::from(mouse_position());
-            if is_mouse_button_down(MouseButton::Right) {
-                if let Some(previous) = self.last_cursor {
-                    let delta = cursor - previous;
-                    self.yaw = (self.yaw - delta.x * 0.006 + PI).rem_euclid(TAU) - PI;
-                    self.pitch = (self.pitch + delta.y * 0.005).clamp(0.28, 1.37);
-                }
-                self.last_cursor = Some(cursor);
-            } else {
-                self.last_cursor = None;
-            }
-            self.zoom = (self.zoom * (-0.12 * mouse_wheel().1).exp()).clamp(5., 19.);
+        if self.mode != CameraMode::Manual || !can_capture {
+            self.release_cursor();
+            return;
         }
+        if !self.captured {
+            set_cursor_grab(true);
+            show_mouse(false);
+            self.captured = true;
+        } else {
+            // Macroquad accumulates relative motion while grabbed. Convert its normalized delta to logical pixels.
+            let delta = -mouse_delta_position() * vec2(screen_width(), screen_height()) * 0.5;
+            self.yaw = (self.yaw - delta.x * 0.006 + PI).rem_euclid(TAU) - PI;
+            self.pitch = (self.pitch + delta.y * 0.005).clamp(0.28, 1.37);
+        }
+        self.zoom = (self.zoom * (-0.12 * mouse_wheel().1).exp()).clamp(5., 19.);
     }
 
     pub fn heading(&self) -> i16 {

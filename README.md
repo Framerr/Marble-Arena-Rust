@@ -11,14 +11,14 @@ Descarga el ZIP de Windows x64 desde la [última versión publicada](https://git
 | WASD o flechas | Rodar |
 | Espacio | Saltar |
 | Mayús | Frenar |
-| R | Volver al último punto de control o empezar otra vuelta tras llegar a la meta |
+| R | Volver al último punto de control o empezar otra vuelta tras llegar a la meta en solitario |
 | Mayús + R | Reiniciar el circuito desde el principio en entrenamiento y Clásica |
 | C | Alternar entre la cámara fija y la manual |
-| Clic derecho y arrastrar | Orbitar alrededor de la canica en cámara manual |
+| Mover el ratón | Orbitar alrededor de la canica en cámara manual |
 | Rueda | Acercar o alejar la cámara manual |
 | Esc | Volver al menú |
 
-Puedes elegir la cámara desde el menú antes de jugar. En modo manual, WASD y las flechas se orientan según el giro de la cámara. Las flechas naranjas aceleran al avanzar. Si caes, conservas las estrellas y el tiempo sigue contando. Cada canica recoge sus propias estrellas y las demás canicas pueden atravesarla.
+Puedes elegir la cámara desde el menú antes de jugar. En modo manual, el juego captura y oculta el cursor mientras conduces. C lo libera al volver a cámara fija. Los menús y la votación recuperan el cursor. En modo manual, WASD y las flechas se orientan según el giro de la cámara. Las flechas naranjas aceleran al avanzar. Si caes, conservas las estrellas y el tiempo sigue contando. Cada canica recoge sus propias estrellas. Las canicas activas chocan en multijugador.
 
 ## Circuitos
 

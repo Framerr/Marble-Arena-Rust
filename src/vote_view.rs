@@ -14,6 +14,9 @@ pub struct Spectator {
 }
 
 impl Spectator {
+    pub fn is_minimized(&self) -> bool {
+        self.minimized
+    }
     pub fn followed(&mut self, local: Racer, racers: &[Racer]) -> Option<Racer> {
         if !self.minimized && !local.eliminated() {
             return None;
@@ -59,7 +62,14 @@ pub fn draw(
     let count = racers.iter().filter(|racer| racer.finished).count();
     let eliminated = racers.iter().filter(|racer| racer.eliminated()).count();
     let in_race = racers.len() - count - eliminated;
-    let roster = format!("{count} en meta · {eliminated} sin vidas · {in_race} en pista");
+    let roster = format!(
+        "{count} en meta · {eliminated} {} · {in_race} en pista",
+        if eliminated == 1 {
+            "eliminado"
+        } else {
+            "eliminados"
+        }
+    );
     let size = screen_width();
     if !round.can_vote(local) {
         if round.phase == Phase::Grace {

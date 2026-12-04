@@ -326,7 +326,7 @@ impl Menu {
         layout.label(
             22.,
             248.,
-            "En modo manual, arrastra con el botón derecho y usa la rueda.",
+            "En modo manual, mueve el ratón y usa la rueda.",
             18.,
             width,
             MUTED,

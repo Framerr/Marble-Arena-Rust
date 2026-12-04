@@ -238,6 +238,15 @@ impl Host {
         self.local.racer.camera = camera;
     }
 
+    pub fn credit_elapsed(&mut self, ticks: u32) {
+        if ticks != 0 && self.round.view.phase != Phase::Voting {
+            self.local.credit_elapsed(ticks);
+            for peer in self.peers.iter_mut().filter(|peer| peer.ready) {
+                peer.marble.credit_elapsed(ticks);
+            }
+        }
+    }
+
     pub fn step(&mut self, input: DriveInput) {
         let old_phase = self.round.view.phase;
         if old_phase != Phase::Voting {

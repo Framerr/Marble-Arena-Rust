@@ -572,7 +572,7 @@ pub fn hud(
     racers: &[Racer],
     mode: &str,
     camera: CameraMode,
-    networked: bool,
+    (networked, compact_vote): (bool, bool),
     watch: Option<Racer>,
 ) {
     let width = screen_width();
@@ -629,38 +629,40 @@ pub fn hud(
         );
     }
 
-    let right = width - side - 16.;
-    draw_rectangle(right, 16., side, 46. + 25. * racers.len() as f32, PANEL);
-    fitted_text(mode, right + 13., 44., 18., side - 26., MUTED);
-    let mut order = racers.to_vec();
-    order.sort_by_key(|racer| {
-        (
-            !racer.finished,
-            racer.eliminated(),
-            if racer.finished { racer.ticks } else { 0 },
-            racer.id,
-        )
-    });
-    for (index, racer) in order.iter().enumerate() {
-        let y = 68. + index as f32 * 25.;
-        draw_circle(right + 17., y - 5., 4., racer_color(racer.id));
-        let label = if racer.id == local.id {
-            "Tú".to_owned()
-        } else {
-            format!("Canica {}", racer.id)
-        };
-        text(&label, right + 29., y, 17., TEXT);
-        let score = if racer.finished {
-            time_label(racer.ticks)
-        } else if racer.eliminated() {
-            "Sin vidas".to_owned()
-        } else if let Some(lives) = racer.lives {
-            format!("{} · {lives} vidas", racer.stars.count_ones())
-        } else {
-            format!("{}/{}", racer.stars.count_ones(), course.stars.len())
-        };
-        let score_width = text_width(&score, 17.);
-        text(&score, right + side - 11. - score_width, y, 17., MUTED);
+    if !compact_vote {
+        let right = width - side - 16.;
+        draw_rectangle(right, 16., side, 46. + 25. * racers.len() as f32, PANEL);
+        fitted_text(mode, right + 13., 44., 18., side - 26., MUTED);
+        let mut order = racers.to_vec();
+        order.sort_by_key(|racer| {
+            (
+                !racer.finished,
+                racer.eliminated(),
+                if racer.finished { racer.ticks } else { 0 },
+                racer.id,
+            )
+        });
+        for (index, racer) in order.iter().enumerate() {
+            let y = 68. + index as f32 * 25.;
+            draw_circle(right + 17., y - 5., 4., racer_color(racer.id));
+            let label = if racer.id == local.id {
+                "Tú".to_owned()
+            } else {
+                format!("Canica {}", racer.id)
+            };
+            text(&label, right + 29., y, 17., TEXT);
+            let score = if racer.finished {
+                time_label(racer.ticks)
+            } else if racer.eliminated() {
+                "Sin vidas".to_owned()
+            } else if let Some(lives) = racer.lives {
+                format!("{} · {lives} vidas", racer.stars.count_ones())
+            } else {
+                format!("{}/{}", racer.stars.count_ones(), course.stars.len())
+            };
+            let score_width = text_width(&score, 17.);
+            text(&score, right + side - 11. - score_width, y, 17., MUTED);
+        }
     }
 
     let y = screen_height() - 48.;
@@ -671,7 +673,8 @@ pub fn hud(
         match camera {
             CameraMode::Fixed => "Cámara fija · C para cambiar".to_owned(),
             CameraMode::Manual => {
-                "Cámara manual · Arrastra con clic derecho · Rueda para acercar o alejar · C para cambiar".to_owned()
+                "Cámara manual · Mueve el ratón · Rueda para acercar o alejar · C para cambiar"
+                    .to_owned()
             }
         }
     };

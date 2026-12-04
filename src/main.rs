@@ -37,6 +37,12 @@ struct Play {
     spectator: vote_view::Spectator,
 }
 
+impl Drop for Play {
+    fn drop(&mut self) {
+        self.scene.camera.release_cursor();
+    }
+}
+
 impl Play {
     fn new(session: Session, course: usize, camera_mode: CameraMode) -> Self {
         let mut scene = view::Scene::new(&COURSES[course], 0.);
@@ -51,8 +57,28 @@ impl Play {
         }
     }
 
-    fn frame(&mut self, dt: f32) -> io::Result<()> {
-        self.scene.camera.read_controls();
+    fn frame(&mut self, elapsed: f32) -> io::Result<()> {
+        let can_capture = match &self.session {
+            Session::Solo(marble) => !marble.racer.retired(),
+            Session::Host(host) => host
+                .racers()
+                .next()
+                .is_some_and(|racer| !host.round().can_vote(racer)),
+            Session::Guest(guest) => {
+                guest
+                    .identity
+                    .zip(guest.round)
+                    .is_some_and(|((id, _), round)| {
+                        guest
+                            .racers
+                            .iter()
+                            .any(|&racer| racer.id == id && !round.can_vote(racer))
+                    })
+            }
+        };
+        self.scene.camera.read_controls(can_capture);
+        let dt = elapsed.min(0.1);
+        let lost_ticks = self.clock.discarded_ticks(elapsed, dt);
         let input = DriveInput {
             buttons: controls(),
             heading: self.scene.camera.heading(),
@@ -67,6 +93,7 @@ impl Play {
 
         match &mut self.session {
             Session::Solo(marble) => {
+                marble.credit_elapsed(lost_ticks);
                 self.clock
                     .advance(dt, input, |input| marble.step(course, input));
                 racers = vec![marble.racer];
@@ -76,6 +103,7 @@ impl Play {
             }
             Session::Host(host) => {
                 host.poll()?;
+                host.credit_elapsed(lost_ticks);
                 host.set_camera(self.scene.camera.settings());
                 self.clock.advance(dt, input, |input| host.step(input));
                 racers = host.racers().collect();
@@ -117,6 +145,10 @@ impl Play {
                     None
                 }
             });
+            let voting = round.is_some_and(|round| round.can_vote(local));
+            if voting || local.retired() {
+                self.scene.camera.release_cursor();
+            }
             self.scene.draw(course, &racers, local, dt, sync, watch);
             view::hud(
                 course,
@@ -124,7 +156,7 @@ impl Play {
                 &racers,
                 &mode,
                 self.scene.camera.mode,
-                round.is_some(),
+                (round.is_some(), voting && !self.spectator.is_minimized()),
                 watch,
             );
             if let Some(round) = round
@@ -148,9 +180,17 @@ impl Play {
 struct SimulationClock {
     remainder: f32,
     pending: u8,
+    discarded: f64,
 }
 
 impl SimulationClock {
+    fn discarded_ticks(&mut self, elapsed: f32, simulated: f32) -> u32 {
+        self.discarded += f64::from(elapsed - simulated) * f64::from(game::HZ);
+        let ticks = self.discarded.floor() as u32;
+        self.discarded -= f64::from(ticks);
+        ticks
+    }
+
     fn capture_actions(&mut self, buttons: u8) {
         if is_key_pressed(KeyCode::Space) {
             self.pending |= game::JUMP;
@@ -209,7 +249,7 @@ async fn main() {
         if is_quit_requested() {
             break;
         }
-        let dt = get_frame_time().clamp(0., 0.1);
+        let dt = get_frame_time().max(0.);
         if let Some(session) = &mut play {
             if is_key_pressed(KeyCode::Escape) {
                 play = None;
@@ -222,9 +262,34 @@ async fn main() {
                 }
             }
             clear_input_queue();
-        } else if let Some(session) = menu.frame(dt) {
+        } else if let Some(session) = menu.frame(dt.min(0.1)) {
             play = Some(session);
         }
         next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_frames_keep_race_time_without_catching_up_physics() {
+        let course = &COURSES[0];
+        let mut marble = Marble::new(1, course);
+        marble.step(course, game::FORWARD.into());
+        let starting_ticks = marble.racer.ticks;
+        let mut clock = SimulationClock::default();
+        let mut steps = 0;
+        for _ in 0..5 {
+            let extra = clock.discarded_ticks(0.2, 0.1);
+            marble.credit_elapsed(extra);
+            clock.advance(0.1, DriveInput::default(), |input| {
+                steps += 1;
+                marble.step(course, input);
+            });
+        }
+        assert!((59..=60).contains(&steps));
+        assert!((119..=120).contains(&(marble.racer.ticks - starting_ticks)));
     }
 }
