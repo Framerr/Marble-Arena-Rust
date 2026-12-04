@@ -168,6 +168,10 @@ impl Marble {
         self.jump_buffer = 0;
     }
 
+    pub fn checkpoint_reached(&self) -> bool {
+        self.checkpoint != 0
+    }
+
     pub fn credit_elapsed(&mut self, ticks: u32) {
         if self.running && !self.racer.retired() {
             self.racer.ticks = self.racer.ticks.saturating_add(ticks);

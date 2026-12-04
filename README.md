@@ -31,6 +31,8 @@ Puedes elegir la cámara desde el menú antes de jugar. En modo manual, el juego
 | Forja suspendida | Avanzado | Caída controlada y salto al segundo rellano |
 | Observatorio cenital | Avanzado | Viaducto estrecho y el salto más largo |
 
+En **Acueducto bifurcado**, el entrenamiento guarda el mejor tiempo local y compara el parcial al reunirse las rutas con el de esa misma vuelta. Pulsa **Mayús+R** para reintentar desde la salida o **R** tras llegar a meta.
+
 ## Jugar en red
 
 1. El anfitrión elige circuito y pulsa **Crear partida**.

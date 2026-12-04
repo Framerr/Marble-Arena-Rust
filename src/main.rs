@@ -9,6 +9,7 @@ mod game;
 mod menu;
 mod net;
 mod physics;
+mod records;
 mod round;
 mod view;
 mod vote_view;
@@ -35,6 +36,7 @@ struct Play {
     clock: SimulationClock,
     round_epoch: Option<u32>,
     spectator: vote_view::Spectator,
+    records: Option<records::Records>,
 }
 
 impl Drop for Play {
@@ -47,7 +49,11 @@ impl Play {
     fn new(session: Session, course: usize, camera_mode: CameraMode) -> Self {
         let mut scene = view::Scene::new(&COURSES[course], 0.);
         scene.camera.mode = camera_mode;
+        let records = (matches!(session, Session::Solo(_))
+            && COURSES[course].name == "Acueducto bifurcado")
+            .then(records::Records::load);
         Self {
+            records,
             session,
             course,
             scene,
@@ -94,8 +100,12 @@ impl Play {
         match &mut self.session {
             Session::Solo(marble) => {
                 marble.credit_elapsed(lost_ticks);
-                self.clock
-                    .advance(dt, input, |input| marble.step(course, input));
+                self.clock.advance(dt, input, |input| {
+                    marble.step(course, input);
+                    if let Some(records) = &mut self.records {
+                        records.observe(marble);
+                    }
+                });
                 racers = vec![marble.racer];
                 id = 1;
                 mode = "Entrenamiento".to_owned();
@@ -159,6 +169,9 @@ impl Play {
                 (round.is_some(), voting && !self.spectator.is_minimized()),
                 watch,
             );
+            if let Some(records) = &self.records {
+                records.draw();
+            }
             if let Some(round) = round
                 && let Some(choice) = vote_view::draw(round, local, &racers, &mut self.spectator)
             {
