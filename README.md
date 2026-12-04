@@ -17,7 +17,7 @@ Descarga el ZIP de Windows x64 desde la [última versión publicada](https://git
 
 Las flechas naranjas aceleran al avanzar. Si caes, conservas las estrellas y el tiempo sigue contando. Cada canica recoge sus propias estrellas y las demás canicas pueden atravesarla.
 
-## Circuitos de la versión en desarrollo
+## Circuitos
 
 | Circuito | Dificultad | Reto principal |
 | --- | --- | --- |
