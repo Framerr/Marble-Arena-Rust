@@ -1,14 +1,15 @@
 use crate::{
+    course::Course,
     game::Marble,
     view::{MINT, PANEL, TEXT, fitted_text, time_label},
 };
 use macroquad::prelude::*;
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, time::Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Time {
     finish: u32,
-    split: u32,
+    split: Option<u32>,
 }
 
 impl Time {
@@ -16,9 +17,17 @@ impl Time {
         let (finish, split) = value.trim().split_once(' ')?;
         let time = Self {
             finish: finish.parse().ok()?,
-            split: split.parse().ok()?,
+            split: if split == "-" {
+                None
+            } else {
+                Some(split.parse().ok()?)
+            },
         };
-        (time.split > 0 && time.split < time.finish).then_some(time)
+        (time.finish > 0
+            && time
+                .split
+                .is_none_or(|split| split > 0 && split < time.finish))
+        .then_some(time)
     }
 }
 
@@ -33,12 +42,15 @@ pub struct Records {
     recording: Vec<(u32, Vec3)>,
     ghost: Vec<(u32, Vec3)>,
     pub ghost_visible: bool,
-    improved_at: Option<f64>,
+    improved_at: Option<Instant>,
 }
 
 impl Records {
-    pub fn load() -> Self {
-        let path = crate::storage::data_file("acueducto-v1.txt");
+    pub fn load(course: &Course) -> Self {
+        Self::load_from(crate::storage::data_file(course.record_file))
+    }
+
+    fn load_from(path: Option<PathBuf>) -> Self {
         let saved = path
             .as_ref()
             .filter(|path| fs::metadata(path).is_ok_and(|meta| meta.len() <= 2_000_000))
@@ -86,24 +98,25 @@ impl Records {
             self.split = Some(racer.ticks);
             self.delta = self
                 .best
-                .map(|best| i64::from(racer.ticks) - i64::from(best.split));
+                .and_then(|best| best.split)
+                .map(|split| i64::from(racer.ticks) - i64::from(split));
         }
         if racer.finished && self.finish_delta.is_none() && !self.improved {
             self.finish_delta = self
                 .best
                 .map(|best| i64::from(racer.ticks) - i64::from(best.finish));
         }
-        if racer.finished
-            && let Some(split) = self.split
-            && self.best.is_none_or(|best| racer.ticks < best.finish)
-        {
+        if racer.finished && self.best.is_none_or(|best| racer.ticks < best.finish) {
             let time = Time {
                 finish: racer.ticks,
-                split,
+                split: self.split.filter(|&split| split < racer.ticks),
             };
             self.best = Some(time);
+            if self.recording.len() < 30_000 {
+                self.recording.push((racer.ticks, racer.position));
+            }
             self.ghost.clone_from(&self.recording);
-            self.improved_at = Some(get_time());
+            self.improved_at = Some(Instant::now());
             self.improved = true;
             self.save_error = self.store(time).is_err();
         }
@@ -141,7 +154,7 @@ impl Records {
 
     pub fn celebration(&self, reduced: bool) -> Option<f32> {
         let start = self.improved_at.filter(|_| !reduced)?;
-        let alpha = 1. - ((get_time() - start) / 0.6) as f32;
+        let alpha = 1. - start.elapsed().as_secs_f32() / 0.6;
         (alpha > 0.).then_some(alpha.min(1.))
     }
 
@@ -153,7 +166,10 @@ impl Records {
         fs::create_dir_all(path.parent().expect("record directory"))?;
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
         use std::fmt::Write as _;
-        let mut content = format!("{} {}\n", time.finish, time.split);
+        let split = time
+            .split
+            .map_or_else(|| "-".to_owned(), |split| split.to_string());
+        let mut content = format!("{} {split}\n", time.finish);
         for &(tick, position) in &self.ghost {
             writeln!(
                 content,
@@ -265,7 +281,31 @@ mod tests {
         assert!(Time::parse("700 420\n").is_some());
         assert!(Time::parse("700 701").is_none());
         assert!(Time::parse("700 0").is_none());
+        assert_eq!(Time::parse("700 -").unwrap().split, None);
         assert_eq!(decode_ghost("700 420\n1 0 2 3\n5 1 2 3", 700).len(), 2);
         assert!(decode_ghost("700 420\n2 NaN 0 0", 700).is_empty());
+    }
+
+    #[test]
+    fn each_circuit_reloads_its_own_time_and_ghost() -> std::io::Result<()> {
+        let folder = std::env::temp_dir().join(format!("marble-records-{}", std::process::id()));
+        for (index, course) in crate::course::COURSES.iter().enumerate() {
+            let path = folder.join(course.record_file);
+            let mut records = Records::load_from(Some(path));
+            let mut marble = Marble::new(1, course);
+            marble.racer.ticks = 1 + index as u32;
+            records.observe(&marble);
+            marble.racer.ticks = 200 + index as u32;
+            marble.racer.finished = true;
+            records.observe(&marble);
+            assert!(!records.save_error);
+        }
+        for (index, course) in crate::course::COURSES.iter().enumerate() {
+            let reloaded = Records::load_from(Some(folder.join(course.record_file)));
+            let finish = 200 + index as u32;
+            assert_eq!(reloaded.best.unwrap().finish, finish);
+            assert!(reloaded.ghost_at(finish).is_some());
+        }
+        std::fs::remove_dir_all(folder)
     }
 }

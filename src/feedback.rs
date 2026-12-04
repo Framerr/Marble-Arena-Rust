@@ -1,4 +1,7 @@
-use crate::{game::Racer, physics::RADIUS};
+use crate::{
+    game::{FALL_EFFECT, RESET_EFFECT, Racer},
+    physics::RADIUS,
+};
 use macroquad::{
     audio::{PlaySoundParams, Sound, load_sound_from_bytes, play_sound},
     prelude::*,
@@ -17,6 +20,8 @@ pub async fn init() {
         (440., 660., 0.24),
         (210., 90., 0.15),
         (660., 990., 0.15),
+        (340., 95., 0.20),
+        (320., 460., 0.13),
     ] {
         sounds.push(load_sound_from_bytes(&tone(start, end, len)).await.ok());
     }
@@ -24,7 +29,7 @@ pub async fn init() {
 }
 
 fn tone(from: f32, to: f32, seconds: f32) -> Vec<u8> {
-    let hz = 22050u32;
+    let hz = 44100u32;
     let samples = (seconds * hz as f32) as u32;
     let bytes = samples * 2;
     let mut wav = b"RIFF".to_vec();
@@ -65,12 +70,17 @@ pub struct Feedback {
 impl Feedback {
     pub fn draw(&mut self, local: Racer, stars: &[Vec3], dt: f32, reduced: bool) {
         self.star_pulse = (self.star_pulse - dt * 3.).max(0.);
-        if let Some(old) = self
-            .previous
-            .filter(|old| old.id == local.id && local.ticks >= old.ticks)
-        {
-            for effect in 0..4 {
-                if old.effects[effect] != local.effects[effect] {
+        if let Some(old) = self.previous.filter(|old| old.id == local.id) {
+            // The simulation emits the same counters on every course.
+            for (counter, effect) in [
+                (0, 0),
+                (1, 1),
+                (2, 2),
+                (3, 3),
+                (FALL_EFFECT, 5),
+                (RESET_EFFECT, 6),
+            ] {
+                if old.effects[counter] != local.effects[counter] {
                     let strength = if effect == 0 {
                         (f32::from(local.effects[4]) / 150.).clamp(0.2, 1.)
                     } else {

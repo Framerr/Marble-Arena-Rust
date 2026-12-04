@@ -26,6 +26,14 @@ pub fn reset_to(selected: usize) {
     });
 }
 
+pub fn alt_down() -> bool {
+    is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt)
+}
+
+pub fn enter_pressed() -> bool {
+    !alt_down() && is_key_pressed(KeyCode::Enter)
+}
+
 pub fn begin(enter: bool) {
     FOCUS.with(|focus| {
         let mut focus = focus.borrow_mut();
@@ -53,7 +61,7 @@ pub fn begin(enter: bool) {
             }
         }
         focus.current.clear();
-        focus.enter = enter && is_key_pressed(KeyCode::Enter);
+        focus.enter = enter && enter_pressed();
         focus.active = true;
     });
 }

@@ -121,6 +121,7 @@ impl Launch {
 
 pub struct Course {
     pub name: &'static str,
+    pub record_file: &'static str,
     pub description: &'static str,
     pub difficulty: &'static str,
     pub accent: [u8; 3],
@@ -148,6 +149,7 @@ impl Course {
 pub static COURSES: [Course; 6] = [
     Course {
         name: "Jardines elevados",
+        record_file: "jardines-v1.txt",
         description: "Practica el salto y enlaza las curvas de las terrazas.",
         difficulty: "Iniciación",
         accent: [99, 202, 151],
@@ -173,6 +175,7 @@ pub static COURSES: [Course; 6] = [
     },
     Course {
         name: "Cañón de cobalto",
+        record_file: "cobalto-v1.txt",
         description: "Dos saltos enlazados con una bajada y un aterrizaje a la derecha.",
         difficulty: "Intermedio",
         accent: [111, 160, 255],
@@ -200,6 +203,7 @@ pub static COURSES: [Course; 6] = [
     },
     Course {
         name: "Acueducto bifurcado",
+        record_file: "acueducto-v1.txt",
         description: "Puente seguro a la izquierda, salto rápido a la derecha.",
         difficulty: "Iniciación",
         accent: [95, 217, 223],
@@ -228,6 +232,7 @@ pub static COURSES: [Course; 6] = [
     },
     Course {
         name: "Cornisa de cristal",
+        record_file: "cornisa-v1.txt",
         description: "Frena en las terrazas y cambia de apoyo entre las curvas.",
         difficulty: "Intermedio",
         accent: [181, 133, 255],
@@ -253,6 +258,7 @@ pub static COURSES: [Course; 6] = [
     },
     Course {
         name: "Forja suspendida",
+        record_file: "forja-v1.txt",
         description: "Déjate caer al primer rellano. Salta en el segundo corte.",
         difficulty: "Avanzado",
         accent: [238, 140, 101],
@@ -279,6 +285,7 @@ pub static COURSES: [Course; 6] = [
     },
     Course {
         name: "Observatorio cenital",
+        record_file: "observatorio-v1.txt",
         description: "Viaducto, salto largo y una última cornisa en ascenso.",
         difficulty: "Avanzado",
         accent: [238, 164, 221],

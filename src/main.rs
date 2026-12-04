@@ -60,9 +60,8 @@ impl Play {
         scene.camera.mode = camera_mode;
         scene.reduced = reduced;
         scene.star_guide = true;
-        let records = (matches!(session, Session::Solo(_))
-            && COURSES[course].name == "Acueducto bifurcado")
-            .then(records::Records::load);
+        let records =
+            matches!(session, Session::Solo(_)).then(|| records::Records::load(&COURSES[course]));
         Self {
             records,
             input: DriveInput::default(),
@@ -300,10 +299,11 @@ fn controls() -> u8 {
 const DEFAULT_WINDOW_SIZE: (i32, i32) = (1190, 720);
 
 fn window() -> Conf {
+    let geometry = storage::WindowGeometry::load().unwrap_or_default();
     let mut conf = Conf {
         window_title: "Marble Arena Rust".to_owned(),
-        window_width: DEFAULT_WINDOW_SIZE.0,
-        window_height: DEFAULT_WINDOW_SIZE.1,
+        window_width: geometry.width,
+        window_height: geometry.height,
         window_resizable: true,
         fullscreen: storage::fullscreen(),
         sample_count: 4,
@@ -323,6 +323,11 @@ async fn main() {
     loop {
         if is_quit_requested() {
             break;
+        }
+        if is_key_pressed(KeyCode::F11)
+            || (navigation::alt_down() && is_key_pressed(KeyCode::Enter))
+        {
+            menu.toggle_fullscreen();
         }
         if play.is_some() && is_key_pressed(KeyCode::Escape) {
             navigation::reset();

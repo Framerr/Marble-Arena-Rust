@@ -18,13 +18,14 @@ Descarga el ZIP de Windows x64 desde la [última versión publicada](https://git
 | Rueda | Acercar o alejar la cámara manual |
 | Tab | Mostrar u ocultar el resto de la clasificación en ventanas estrechas |
 | Re Pág / Av Pág | Desplazar la clasificación cuando no caben todas las filas |
+| F11 / Alt+Enter | Alternar ventana y pantalla completa |
 | Esc | Volver al menú |
 
 Puedes elegir la cámara desde el menú antes de jugar. En modo manual, el juego captura y oculta el cursor mientras conduces. C lo libera al volver a cámara fija. Los menús y la votación recuperan el cursor. En modo manual, WASD y las flechas se orientan según el giro de la cámara. Las flechas naranjas aceleran al avanzar. Si caes, conservas las estrellas y el tiempo sigue contando. Cada canica recoge sus propias estrellas. La flecha sobre tu canica orienta hacia la estrella pendiente más cercana. Un aviso breve indica si reapareciste tras una caída o si solicitaste el regreso al punto de control. En red, todas las canicas parten de la misma línea. Cada canica entra en los choques al iniciar su cronómetro. Las canicas en carrera se empujan suavemente en Clásica y rebotan con más fuerza en Tres vidas.
 
 En los menús y la votación puedes usar las flechas y **Enter**. En **Ajustes**, el movimiento reducido elimina los adornos animados y conserva las señales fijas y el sonido.
 
-En **Ajustes**, **Pantalla** alterna entre ventana redimensionable y pantalla completa sin bordes. El cambio se aplica al momento. **VSync** se aplica al volver a abrir el juego. Ambas preferencias se guardan.
+En **Ajustes**, **Pantalla** alterna entre ventana redimensionable y pantalla completa sin bordes. El cambio se aplica al momento. Al volver al modo ventana se recuperan su tamaño y su posición cuando el sistema de ventanas lo permite. **VSync** se aplica al volver a abrir el juego. Ambas preferencias se guardan.
 
 **Límite de FPS** ofrece 30, 60, 120, 144, 240 o sin límite. Una instalación nueva empieza a 60 FPS con VSync desactivado. Con VSync activado el selector queda bloqueado y se conserva la última elección. El límite afecta al dibujo y la simulación sigue usando 120 pasos por segundo.
 
@@ -39,7 +40,7 @@ En **Ajustes**, **Pantalla** alterna entre ventana redimensionable y pantalla co
 | Forja suspendida | Avanzado | Caída controlada y salto al segundo rellano |
 | Observatorio cenital | Avanzado | Viaducto estrecho y el salto más largo |
 
-En **Acueducto bifurcado**, el entrenamiento guarda el mejor tiempo local y compara el parcial al reunirse las rutas con el de esa misma vuelta. El fantasma de tu mejor vuelta se puede ocultar con **G**. Pulsa **Mayús+R** para reintentar desde la salida o **R** tras llegar a meta.
+En entrenamiento, cada circuito guarda por separado tu mejor tiempo y su fantasma. La vuelta muestra el parcial del primer punto de control y lo compara con el de tu mejor tiempo cuando está disponible. Puedes ocultar el fantasma con **G**. Los efectos de sonido se activan según lo que ocurra durante la carrera en cualquier circuito. Pulsa **Mayús+R** para reintentar desde la salida o **R** tras llegar a meta.
 
 ## Jugar en red
 

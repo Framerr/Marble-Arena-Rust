@@ -127,7 +127,7 @@ pub struct Menu {
     pub camera: CameraMode,
     reduced: bool,
     fullscreen: bool,
-    windowed_size: (f32, f32),
+    window_geometry: crate::storage::WindowGeometry,
     vsync: bool,
     startup_vsync: bool,
     fps_limit: u16,
@@ -141,6 +141,11 @@ pub struct Menu {
 impl Menu {
     pub fn new() -> Self {
         let vsync = crate::storage::vsync();
+        let fullscreen = crate::storage::fullscreen();
+        let window_geometry = crate::storage::WindowGeometry::load().unwrap_or_default();
+        if !fullscreen {
+            restore_window_position(window_geometry.position);
+        }
         Self {
             page: Page::Home,
             course: 0,
@@ -148,11 +153,8 @@ impl Menu {
             preview: view::Scene::new(&COURSES[0], -4.5),
             camera: CameraMode::default(),
             reduced: crate::storage::reduced_motion(),
-            fullscreen: crate::storage::fullscreen(),
-            windowed_size: (
-                crate::DEFAULT_WINDOW_SIZE.0 as f32,
-                crate::DEFAULT_WINDOW_SIZE.1 as f32,
-            ),
+            fullscreen,
+            window_geometry,
             vsync,
             startup_vsync: vsync,
             fps_limit: crate::storage::fps_limit(),
@@ -162,6 +164,35 @@ impl Menu {
             connecting: None,
             status: String::new(),
         }
+    }
+
+    pub fn toggle_fullscreen(&mut self) {
+        self.fullscreen = !self.fullscreen;
+        let saved_geometry = if self.fullscreen {
+            self.window_geometry = crate::storage::WindowGeometry {
+                width: screen_width().round().max(1.) as i32,
+                height: screen_height().round().max(1.) as i32,
+                position: window_position(),
+            };
+            self.window_geometry.save()
+        } else {
+            Ok(())
+        };
+
+        set_fullscreen(self.fullscreen);
+        if !self.fullscreen {
+            request_new_screen_size(
+                self.window_geometry.width as f32,
+                self.window_geometry.height as f32,
+            );
+            restore_window_position(self.window_geometry.position);
+        }
+        let saved_mode = crate::storage::save_fullscreen(self.fullscreen);
+        self.status = if saved_geometry.is_ok() && saved_mode.is_ok() {
+            String::new()
+        } else {
+            "No se pudo guardar el modo o la posición de pantalla".to_owned()
+        };
     }
 
     pub fn frame_interval(&self) -> Option<Duration> {
@@ -398,19 +429,7 @@ impl Menu {
             layout.cursor,
             layout.clicked,
         ) {
-            let fullscreen = !self.fullscreen;
-            if fullscreen {
-                self.windowed_size = (screen_width(), screen_height());
-            }
-            self.fullscreen = fullscreen;
-            set_fullscreen(fullscreen);
-            if cfg!(target_os = "windows") && !fullscreen {
-                request_new_screen_size(self.windowed_size.0, self.windowed_size.1);
-            }
-            self.status = match crate::storage::save_fullscreen(fullscreen) {
-                Ok(()) => String::new(),
-                Err(_) => "No se pudo guardar el modo de pantalla".to_owned(),
-            };
+            self.toggle_fullscreen();
         }
         if button(
             layout.area(32. + half, 270., half, 44.),
@@ -603,7 +622,7 @@ impl Menu {
             !joining,
         );
         if !joining
-            && (submit || (self.editing && !keyboard_field && is_key_pressed(KeyCode::Enter)))
+            && (submit || (self.editing && !keyboard_field && crate::navigation::enter_pressed()))
         {
             if self.address.value.is_empty() {
                 self.status = "Introduce la IP del anfitrión.".to_owned();
@@ -618,6 +637,22 @@ impl Menu {
                 self.editing = false;
             }
         }
+    }
+}
+
+fn window_position() -> Option<(i32, i32)> {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        let (x, y) = macroquad::miniquad::window::get_window_position();
+        Some((x as i32, y as i32))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    None
+}
+
+fn restore_window_position(position: Option<(i32, i32)>) {
+    if let Some((x, y)) = position {
+        macroquad::miniquad::window::set_window_position(x as u32, y as u32);
     }
 }
 
