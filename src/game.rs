@@ -141,9 +141,14 @@ impl Marble {
     fn start_position(&self, course: &Course) -> Vec3 {
         let mut position = course.start() + Vec3::Y * RADIUS;
         if self.networked {
+            // Fill the common start line from the center out, alternating sides.
             let slot = self.racer.id - 1;
-            position.x += (f32::from(slot % 4) - 1.5) * 1.2;
-            position.z += f32::from(slot / 4) * 1.25;
+            let distance = f32::from(slot / 2) + 0.5;
+            position.x += if slot.is_multiple_of(2) {
+                -distance
+            } else {
+                distance
+            };
         }
         position
     }
@@ -188,10 +193,10 @@ impl Marble {
             return;
         }
         let buttons = input.buttons;
-        let pressed = buttons & !self.previous_buttons;
+        let mut pressed = buttons & !self.previous_buttons;
         self.previous_buttons = buttons;
-        if self.racer.lives.is_some() && pressed & RESTART != 0 {
-            return;
+        if self.racer.lives.is_some() && buttons & RESTART != 0 {
+            pressed &= !(RESTART | RESET);
         }
         if self.racer.lives.is_none()
             && (pressed & RESTART != 0 || (pressed & RESET != 0 && self.racer.finished))
@@ -261,8 +266,12 @@ impl Marble {
         }
     }
 
+    pub fn can_collide(&self) -> bool {
+        self.racer.ticks != 0 && !self.racer.retired()
+    }
+
     pub fn collide(&mut self, other: &mut Self, course: &Course) {
-        if self.racer.retired() || other.racer.retired() {
+        if !self.can_collide() || !other.can_collide() {
             return;
         }
         let separation = other.racer.position - self.racer.position;
@@ -511,6 +520,46 @@ mod tests {
     }
 
     #[test]
+    fn all_network_slots_share_the_start_line_and_initial_pace() {
+        for course in COURSES.iter() {
+            let start = course.start();
+            let mut reference = Marble::new(1, course);
+            for _ in 0..30 {
+                reference.step(course, FORWARD.into());
+            }
+            let mut lanes = Vec::new();
+            for id in 1..=MAX_PLAYERS as u8 {
+                let mut racer = Marble::multiplayer(id, course, RaceMode::Classic);
+                let x = racer.racer.position.x;
+                assert!((x - start.x).abs() + RADIUS < course.platforms[0].half);
+                assert!(lanes.iter().all(|other| f32::abs(x - other) >= 2. * RADIUS));
+                lanes.push(x);
+                assert_eq!(racer.racer.position.z, start.z);
+                for _ in 0..30 {
+                    racer.step(course, FORWARD.into());
+                }
+                assert_eq!(racer.racer.ticks, reference.racer.ticks);
+                assert_eq!(racer.racer.position.z, reference.racer.position.z);
+            }
+        }
+    }
+
+    #[test]
+    fn blocked_restart_keeps_advancing_physics_and_time_in_three_lives() {
+        let course = &COURSES[0];
+        let mut reference = Marble::multiplayer(1, course, RaceMode::ThreeLives);
+        let mut racer = Marble::multiplayer(1, course, RaceMode::ThreeLives);
+        for tick in 0..30 {
+            reference.step(course, FORWARD.into());
+            let extra = if tick == 10 { RESTART | RESET } else { 0 };
+            racer.step(course, (FORWARD | extra).into());
+        }
+        assert_eq!(racer.racer.lives, Some(STARTING_LIVES));
+        assert_eq!(racer.racer.ticks, reference.racer.ticks);
+        assert_eq!(racer.racer.position, reference.racer.position);
+    }
+
+    #[test]
     fn active_marbles_bounce_and_separate_but_retired_marbles_are_non_solid() {
         let course = &COURSES[0];
         let mut first = Marble::multiplayer(1, course, RaceMode::Classic);
@@ -520,6 +569,12 @@ mod tests {
         second.racer.position = course.start() + vec3(0.2, RADIUS, 0.);
         first.velocity = vec3(8., 0., 0.);
         second.velocity = vec3(-8., 0., 0.);
+        first.racer.ticks = 1;
+        let untouched = second.racer.position;
+        first.collide(&mut second, course);
+        assert_eq!(second.racer.position, untouched);
+        assert_eq!(first.velocity.x, 8.);
+        second.racer.ticks = 1;
         first.collide(&mut second, course);
         assert!(first.racer.position.distance(second.racer.position) >= 2. * RADIUS - 0.001);
         assert!(first.velocity.x.abs() < 0.01 && second.velocity.x.abs() < 0.01);

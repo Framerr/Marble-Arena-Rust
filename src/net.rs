@@ -126,6 +126,7 @@ pub struct Host {
     peers: Vec<Peer>,
     local: Marble,
     ticks: u32,
+    snapshot: Vec<u8>,
 }
 
 impl Host {
@@ -143,6 +144,7 @@ impl Host {
             peers: Vec::new(),
             local: Marble::multiplayer(1, &COURSES[course], mode),
             ticks: 0,
+            snapshot: Vec::new(),
         })
     }
 
@@ -265,19 +267,25 @@ impl Host {
                     );
                 }
             }
-            let mut active = Vec::with_capacity(MAX_PLAYERS);
-            active.push(&mut self.local);
-            active.extend(
-                self.peers
-                    .iter_mut()
-                    .filter(|peer| peer.ready)
-                    .map(|peer| &mut peer.marble),
-            );
-            for _ in 0..2 {
-                for index in 0..active.len() {
-                    let (left, right) = active.split_at_mut(index + 1);
-                    for other in right {
-                        left[index].collide(other, course);
+            let mut candidates = std::iter::once(&mut self.local)
+                .chain(
+                    self.peers
+                        .iter_mut()
+                        .filter(|peer| peer.ready)
+                        .map(|peer| &mut peer.marble),
+                )
+                .filter(|marble| marble.can_collide());
+            let mut active: [_; MAX_PLAYERS] = std::array::from_fn(|_| candidates.next());
+            let count = active.iter().take_while(|slot| slot.is_some()).count();
+            if count >= 2 {
+                let active = &mut active[..count];
+                for _ in 0..2 {
+                    for index in 0..count - 1 {
+                        let (left, right) = active.split_at_mut(index + 1);
+                        let racer = left[index].as_deref_mut().expect("active slot");
+                        for other in right.iter_mut().flatten() {
+                            racer.collide(other, course);
+                        }
                     }
                 }
             }
@@ -306,14 +314,18 @@ impl Host {
             }
         }
         self.ticks = self.ticks.wrapping_add(1);
-        if winner.is_some() || old_phase != self.round.view.phase || self.ticks.is_multiple_of(4) {
-            let mut packet = vec![b'S'];
-            encode_round(&mut packet, self.round.view);
-            for racer in self.racers() {
-                encode_racer(&mut packet, racer);
+        if (winner.is_some() || old_phase != self.round.view.phase || self.ticks.is_multiple_of(4))
+            && self.peers.iter().any(|peer| peer.ready)
+        {
+            self.snapshot.clear();
+            self.snapshot.push(b'S');
+            encode_round(&mut self.snapshot, self.round.view);
+            encode_racer(&mut self.snapshot, self.local.racer);
+            for peer in self.peers.iter().filter(|peer| peer.ready) {
+                encode_racer(&mut self.snapshot, peer.marble.racer);
             }
             self.peers
-                .retain_mut(|peer| !peer.ready || peer.wire.send(&packet).is_ok());
+                .retain_mut(|peer| !peer.ready || peer.wire.send(&self.snapshot).is_ok());
         }
     }
 }
@@ -533,6 +545,47 @@ mod tests {
     use crate::game::FORWARD;
 
     #[test]
+    fn guest_can_pass_an_idle_host_without_moving_it() -> io::Result<()> {
+        let mut host = Host::listen(0, RaceMode::Classic, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        for _ in 0..4 {
+            host.step(0.into());
+        }
+        let initial = host.local.racer.position;
+        assert_eq!(host.snapshot.capacity(), 0);
+
+        let mut guest = Guest::connect(&host.listener.local_addr()?.to_string())?;
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+        let mut passed = false;
+        while !passed {
+            host.poll()?;
+            for _ in 0..4 {
+                host.step(0.into());
+                assert_eq!(host.local.racer.position, initial);
+                assert_eq!(host.local.racer.ticks, 0);
+            }
+            host.poll()?;
+            let drive = if guest.round.is_some() {
+                crate::game::LEFT
+            } else {
+                0
+            };
+            guest.poll(drive.into())?;
+            if let Some((id, _)) = guest.identity
+                && let Some(racer) = guest.racers.iter().find(|racer| racer.id == id)
+            {
+                passed = racer.position.x < initial.x && racer.ticks > 0;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let idle = guest.racers.iter().find(|racer| racer.id == 1).unwrap();
+        assert_eq!(idle.position, initial);
+        assert_eq!(idle.ticks, 0);
+        assert!(!host.snapshot.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn early_and_final_ballots_change_the_course_for_the_entire_room() -> io::Result<()> {
         let start = 0;
         let next = 4;
@@ -705,6 +758,7 @@ mod tests {
             RaceMode::Classic,
             SocketAddr::from(([127, 0, 0, 1], 0)),
         )?;
+        let host_start = host.local.racer.position;
         let address = host.listener.local_addr()?.to_string();
         let mut first = Guest::connect(&address)?;
         let mut second = Guest::connect(&address)?;
@@ -732,7 +786,9 @@ mod tests {
                     assert_eq!(second.racers.len(), 3);
                     assert_eq!(moving.camera, first.camera);
                     let room_host = second.racers.iter().find(|racer| racer.id == 1).unwrap();
-                    assert!(room_host.position.x < COURSES[course].start().x - 1.81);
+                    assert_eq!(room_host.position.x, host_start.x);
+                    assert_eq!(room_host.position.z, host_start.z);
+                    assert_eq!(room_host.ticks, 0);
 
                     assert!((moving.position.z - COURSES[course].start().z).abs() < 0.02);
                     drop(first);
