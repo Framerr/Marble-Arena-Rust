@@ -731,19 +731,21 @@ pub fn fitted_text(value: &str, x: f32, baseline: f32, size: f32, width: f32, co
     );
 }
 
-fn draw_star_guide(course: &Course, local: Racer) {
-    let Some(target) = course
+fn nearest_pending_star(course: &Course, local: Racer) -> Option<(usize, Vec3)> {
+    course
         .stars
         .iter()
         .copied()
         .enumerate()
         .filter(|(index, _)| local.stars & (1 << index) == 0)
-        .map(|(_, star)| star)
-        .min_by(|a, b| {
+        .min_by(|(_, a), (_, b)| {
             a.distance_squared(local.position)
                 .total_cmp(&b.distance_squared(local.position))
         })
-    else {
+}
+
+fn draw_star_guide(course: &Course, local: Racer) {
+    let Some((_, target)) = nearest_pending_star(course, local) else {
         return;
     };
     let origin = local.position + Vec3::Y * 1.55;
@@ -786,16 +788,24 @@ fn draw_star_guide(course: &Course, local: Racer) {
 #[derive(Default)]
 pub struct RaceHud {
     standings_open: bool,
+    standings_offset: usize,
     previous: Option<Racer>,
     notice: Option<(&'static str, f64)>,
 }
 
 impl RaceHud {
-    fn notice(&mut self, local: Racer) -> Option<&'static str> {
-        let now = get_time();
+    fn notice(&mut self, local: Racer, now: f64) -> Option<&'static str> {
         if let Some(previous) = self.previous.replace(local) {
-            let fell = local.effects[FALL_EFFECT] != previous.effects[FALL_EFFECT];
-            let reset = local.effects[RESET_EFFECT] != previous.effects[RESET_EFFECT];
+            // Full restarts increment respawns without emitting a fall or reset event.
+            let respawns = local.respawns.wrapping_sub(previous.respawns);
+            let falls = local.effects[FALL_EFFECT].wrapping_sub(previous.effects[FALL_EFFECT]);
+            let resets = local.effects[RESET_EFFECT].wrapping_sub(previous.effects[RESET_EFFECT]);
+            if respawns > u16::from(falls) + u16::from(resets) {
+                self.notice = None;
+                return None;
+            }
+            let fell = falls > 0;
+            let reset = resets > 0;
             let label = match (fell, reset, local.eliminated()) {
                 (true, _, true) => Some("Caída · Sin vidas"),
                 (true, _, false) => Some("Caída · Reaparición"),
@@ -819,21 +829,30 @@ pub fn hud(
     racers: &[Racer],
     mode: &str,
     camera: CameraMode,
-    compact_vote: bool,
+    (compact_vote, training): (bool, bool),
     (watch, star_pulse, hud): (Option<Racer>, f32, &mut RaceHud),
-) {
+) -> f32 {
     let width = screen_width();
     let left = ((width - 32.) * 0.53).clamp(0., 330.);
     let side = ((width - 32.) * 0.42).clamp(0., 235.);
-    draw_rectangle(16., 16., left, 102., PANEL);
-    draw_rectangle(16., 16., 3., 102., MINT);
-    fitted_text(course.name, 32., 48., 26., left - 32., TEXT);
+    let top_scale = if screen_height() < 260. { 0.66 } else { 1. };
+    let top = |y: f32| 16. + (y - 16.) * top_scale;
+    draw_rectangle(16., 16., left, 102. * top_scale, PANEL);
+    draw_rectangle(16., 16., 3., 102. * top_scale, MINT);
+    fitted_text(
+        course.name,
+        32.,
+        top(48.),
+        26. * top_scale,
+        left - 32.,
+        TEXT,
+    );
     let timer = if local.eliminated() {
         "Sin tiempo".to_owned()
     } else {
         time_label(local.ticks)
     };
-    fitted_text(&timer, 32., 80., 28., left - 32., MINT);
+    fitted_text(&timer, 32., top(80.), 28. * top_scale, left - 32., MINT);
     let status = if let Some(lives) = local.lives {
         format!(
             "Estrellas {} / {} · Vidas {lives}",
@@ -850,19 +869,47 @@ pub fn hud(
     fitted_text(
         &status,
         32.,
-        104.,
-        18. + star_pulse * 2.,
+        top(104.),
+        (18. + star_pulse * 2.) * top_scale,
         left - 32.,
         mix(GOLD, WHITE, star_pulse * 0.65),
     );
 
-    if let Some(label) = hud.notice(local) {
-        draw_rectangle(16., 122., left, 30., PANEL);
-        fitted_text(label, 27., 142., 16., left - 22., GOLD);
+    let mut message_y = top(122.);
+    let message_height = if top_scale < 1. { 18. } else { 24. };
+    let message_font = if top_scale < 1. { 14. } else { 16. };
+    let baseline = message_height - 5.;
+    if !local.retired()
+        && let Some((index, star)) = nearest_pending_star(course, local)
+        && star.z > local.position.z + 1.1
+    {
+        draw_rectangle(16., message_y, left, message_height, PANEL);
+        fitted_text(
+            &format!("Estrella {} atrás", index + 1),
+            27.,
+            message_y + baseline,
+            message_font,
+            left - 22.,
+            GOLD,
+        );
+        message_y += message_height + 3.;
+    }
+    if let Some(label) = hud.notice(local, get_time()) {
+        draw_rectangle(16., message_y, left, message_height, PANEL);
+        fitted_text(
+            label,
+            27.,
+            message_y + baseline,
+            message_font,
+            left - 22.,
+            GOLD,
+        );
+        message_y += message_height + 3.;
     }
 
     if !compact_vote {
-        standings(course, local, racers, mode, side, hud);
+        let pointer_available = camera == CameraMode::Fixed || local.retired() || watch.is_some();
+        standings(course, local, racers, mode, side, hud, pointer_available);
     }
 
     let y = screen_height() - 48.;
@@ -933,12 +980,24 @@ pub fn hud(
             } else {
                 format!("Te faltan {missing} estrellas")
             };
-            let panel_width = text_width(&label, 21.) + 32.;
+            let restart = "Mayús+R: volver a la salida";
+            let content_width = if training {
+                text_width(&label, 21.).max(text_width(restart, 17.))
+            } else {
+                text_width(&label, 21.)
+            };
+            let panel_width = (content_width + 32.).min((width - 32.).max(0.));
             let x = (width - panel_width) / 2.;
-            draw_rectangle(x, y - 46., panel_width, 36., PANEL);
-            text(&label, x + 16., y - 22., 21., GOLD);
+            let height = if training { 52. } else { 30. };
+            let top = y - 28. - height;
+            draw_rectangle(x, top, panel_width, height, PANEL);
+            fitted_text(&label, x + 16., top + 22., 21., panel_width - 32., GOLD);
+            if training {
+                fitted_text(restart, x + 16., top + 43., 17., panel_width - 32., TEXT);
+            }
         }
     }
+    message_y
 }
 
 fn standings(
@@ -948,89 +1007,169 @@ fn standings(
     mode: &str,
     side: f32,
     hud: &mut RaceHud,
+    pointer_available: bool,
 ) {
     let right = screen_width() - side - 16.;
     let collapsible = screen_width() < 560. && racers.len() > 1;
-    let expanded = !collapsible || hud.standings_open;
-    let count = if expanded { racers.len() } else { 1 };
-    let header = if collapsible { 74. } else { 46. };
-    let row = ((screen_height() - header - 96.) / count as f32).clamp(10., 25.);
-    draw_rectangle(right, 16., side, header + row * count as f32, PANEL);
-    fitted_text(mode, right + 13., 44., 18., side - 26., MUTED);
+    let footer_top = screen_height() - 73.;
+    let scale = ((footer_top - 16.) / 107.).clamp(0.35, 1.);
+    let at = |y: f32| 16. + (y - 16.) * scale;
+    let row_height = 22. * scale;
+    let list_top = at(if collapsible { 101. } else { 50. });
+    let capacity = ((footer_top - list_top) / row_height).max(0.) as usize;
+    let button = Rect::new(right + 9., at(72.), (side - 18.).max(0.), 25. * scale);
+    let cursor = Vec2::from(mouse_position());
+    let clicked = pointer_available && is_mouse_button_pressed(MouseButton::Left);
 
-    let mut order = if expanded {
-        racers.to_vec()
-    } else {
-        vec![local]
-    };
+    let mut order: Vec<_> = racers
+        .iter()
+        .copied()
+        .filter(|racer| !collapsible || racer.id != local.id)
+        .collect();
     order.sort_by_key(|racer| {
         (
-            collapsible && racer.id != local.id,
             !racer.finished,
             racer.eliminated(),
             if racer.finished { racer.ticks } else { 0 },
             racer.id,
         )
     });
-    let text_size = (row * 0.76).min(17.);
-    for (index, racer) in order.iter().enumerate() {
-        let gap = if collapsible && index != 0 { 28. } else { 0. };
-        let y = 44. + row * (index as f32 + 0.94) + gap;
-        draw_circle(
-            right + 14.,
-            y - 4.,
-            (row * 0.18).min(4.),
-            racer_color(racer.id),
-        );
-        let label = if racer.id == local.id {
-            "Tú".to_owned()
-        } else {
-            format!("Canica {}", racer.id)
-        };
-        let score = if racer.finished {
-            time_label(racer.ticks)
-        } else if racer.eliminated() {
-            "Sin vidas".to_owned()
-        } else if let Some(lives) = racer.lives {
-            format!("{} · {lives} vidas", racer.stars.count_ones())
-        } else {
-            format!("{}/{}", racer.stars.count_ones(), course.stars.len())
-        };
-        let score_width = text_width(&score, text_size).min((side - 34.) * 0.56);
-        fitted_text(
-            &label,
-            right + 24.,
-            y,
-            text_size,
-            side - 41. - score_width,
-            TEXT,
-        );
-        fitted_text(
-            &score,
-            right + side - 11. - score_width,
-            y,
-            text_size,
-            score_width,
-            MUTED,
-        );
-    }
+    let expanded = !collapsible || hud.standings_open;
+    let visible = if expanded {
+        capacity.min(order.len())
+    } else {
+        0
+    };
+    let end = list_top + row_height * visible as f32;
+    let panel = Rect::new(right, 16., side, (end.min(footer_top) - 16.).max(0.));
+    draw_rectangle(panel.x, panel.y, panel.w, panel.h, PANEL);
+    fitted_text(mode, right + 13., at(42.), 18. * scale, side - 26., MUTED);
 
     if collapsible {
-        let button = Rect::new(right + 9., 49. + row, (side - 18.).max(0.), 25.);
+        standings_row(course, local, local.id, right, side, at(65.), scale);
         let label = if expanded {
             "Ocultar resto · Tab"
         } else {
             "Ver clasificación · Tab"
         };
-        if crate::menu::button(
-            button,
-            label,
-            false,
-            Vec2::from(mouse_position()),
-            is_mouse_button_pressed(MouseButton::Left),
-        ) || is_key_pressed(KeyCode::Tab)
+        if crate::menu::button(button, label, false, cursor, clicked)
+            || is_key_pressed(KeyCode::Tab)
         {
             hud.standings_open = !expanded;
+            hud.standings_offset = 0;
         }
+    }
+
+    let max_offset = order.len().saturating_sub(visible);
+    hud.standings_offset = hud.standings_offset.min(max_offset);
+    if visible > 0 && max_offset > 0 {
+        let wheel = if pointer_available && panel.contains(cursor) {
+            mouse_wheel().1
+        } else {
+            0.
+        };
+        if wheel > 0. || is_key_pressed(KeyCode::PageUp) {
+            hud.standings_offset = hud.standings_offset.saturating_sub(1);
+        } else if wheel < 0. || is_key_pressed(KeyCode::PageDown) {
+            hud.standings_offset = (hud.standings_offset + 1).min(max_offset);
+        }
+        let track = end - list_top;
+        let thumb = track * visible as f32 / order.len() as f32;
+        let position = (track - thumb) * hud.standings_offset as f32 / max_offset as f32;
+        draw_rectangle(right + side - 6., list_top, 3., track, INK);
+        draw_rectangle(right + side - 6., list_top + position, 3., thumb, MUTED);
+    }
+
+    for (index, racer) in order
+        .iter()
+        .skip(hud.standings_offset)
+        .take(visible)
+        .enumerate()
+    {
+        let baseline = list_top + 15. * scale + index as f32 * row_height;
+        standings_row(course, *racer, local.id, right, side, baseline, scale);
+    }
+}
+
+fn standings_row(
+    course: &Course,
+    racer: Racer,
+    local_id: u8,
+    right: f32,
+    side: f32,
+    y: f32,
+    scale: f32,
+) {
+    draw_circle(
+        right + 14.,
+        y - 4. * scale,
+        4. * scale,
+        racer_color(racer.id),
+    );
+    let label = if racer.id == local_id {
+        "Tú".to_owned()
+    } else {
+        format!("Canica {}", racer.id)
+    };
+    let score = if racer.finished {
+        time_label(racer.ticks)
+    } else if racer.eliminated() {
+        "Sin vidas".to_owned()
+    } else if let Some(lives) = racer.lives {
+        format!("{} · {lives} vidas", racer.stars.count_ones())
+    } else {
+        format!("{}/{}", racer.stars.count_ones(), course.stars.len())
+    };
+    let size = 17. * scale;
+    let score_width = text_width(&score, size).min((side - 34.) * 0.56);
+    fitted_text(&label, right + 24., y, size, side - 41. - score_width, TEXT);
+    fitted_text(
+        &score,
+        right + side - 11. - score_width,
+        y,
+        size,
+        score_width,
+        MUTED,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        course::COURSES,
+        game::{Marble, RESET, RESTART},
+    };
+
+    #[test]
+    fn cobalt_guide_preserves_the_index_of_a_missed_star() {
+        let course = &COURSES[1];
+        let finish = course.finish();
+        let stars = (1 << course.stars.len()) - 1;
+        let mut local = Racer {
+            stars: stars & !1,
+            position: finish.point_at(finish.from),
+            ..Racer::default()
+        };
+        let (index, star) = nearest_pending_star(course, local).expect("one star remains");
+        assert_eq!(index, 0);
+        assert!(star.z > local.position.z + 1.1);
+        local.stars = stars;
+        assert!(nearest_pending_star(course, local).is_none());
+    }
+
+    #[test]
+    fn starting_a_new_attempt_clears_the_previous_respawn_notice() {
+        let course = &COURSES[0];
+        let mut marble = Marble::new(1, course);
+        let mut hud = RaceHud::default();
+        assert_eq!(hud.notice(marble.racer, 0.), None);
+        marble.step(course, RESET.into());
+        assert_eq!(
+            hud.notice(marble.racer, 0.1),
+            Some("Regreso manual al punto de control")
+        );
+        marble.step(course, RESTART.into());
+        assert_eq!(hud.notice(marble.racer, 0.2), None);
     }
 }

@@ -192,13 +192,13 @@ impl Play {
                 self.scene.ghost = records.ghost_at(local.ticks);
             }
             self.scene.draw(course, &racers, local, dt, sync, watch);
-            view::hud(
+            let after_hud = view::hud(
                 course,
                 local,
                 &racers,
                 &mode,
                 self.scene.camera.mode,
-                voting && !self.spectator.is_minimized(),
+                (voting && !self.spectator.is_minimized(), round.is_none()),
                 (watch, self.scene.star_pulse(), &mut self.hud),
             );
             if round.is_none() && local.finished {
@@ -213,7 +213,7 @@ impl Play {
                 }
                 navigation::end();
             } else if let Some(records) = &self.records {
-                records.draw();
+                records.draw(after_hud);
             }
             if voting {
                 navigation::begin(true);

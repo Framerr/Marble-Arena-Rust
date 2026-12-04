@@ -183,9 +183,13 @@ impl Records {
         }
     }
 
-    pub fn draw(&self) {
+    pub fn draw(&self, after_hud: f32) {
+        let y = after_hud.max(158.);
+        if y + 74. > screen_height() - 73. {
+            return;
+        }
         let width = (screen_width() * 0.48).min(330.);
-        draw_rectangle(16., 158., width, 74., PANEL);
+        draw_rectangle(16., y, width, 74., PANEL);
         let headline = match self.best {
             Some(best) if self.improved && self.save_error => {
                 format!("Récord de sesión  {}", time_label(best.finish))
@@ -194,7 +198,7 @@ impl Records {
             Some(best) => format!("Récord local  {}", time_label(best.finish)),
             None => "Récord local pendiente".to_owned(),
         };
-        fitted_text(&headline, 28., 181., 17., width - 24., MINT);
+        fitted_text(&headline, 28., y + 23., 17., width - 24., MINT);
         if let Some(split) = self.split {
             let label = match self.delta {
                 Some(delta) => format!(
@@ -207,7 +211,7 @@ impl Records {
                 ),
                 None => format!("Parcial  {}", time_label(split)),
             };
-            fitted_text(&label, 28., 202., 16., width - 24., TEXT);
+            fitted_text(&label, 28., y + 44., 16., width - 24., TEXT);
         }
         if !self.ghost.is_empty() {
             fitted_text(
@@ -217,7 +221,7 @@ impl Records {
                     "G · Mostrar fantasma"
                 },
                 28.,
-                222.,
+                y + 64.,
                 15.,
                 width - 24.,
                 TEXT,
