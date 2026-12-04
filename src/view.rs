@@ -1,7 +1,7 @@
 use crate::{
     camera::{CameraMode, CameraRig},
     course::{Course, LaunchAction, Platform, Surface},
-    game::{MAX_PLAYERS, Racer},
+    game::{FALL_EFFECT, MAX_PLAYERS, RESET_EFFECT, Racer},
     physics::{RADIUS, support_height},
 };
 use macroquad::prelude::*;
@@ -53,6 +53,7 @@ pub struct Scene {
     feedback: crate::feedback::Feedback,
     pub reduced: bool,
     pub ghost: Option<Vec3>,
+    pub star_guide: bool,
 }
 
 impl Scene {
@@ -66,6 +67,7 @@ impl Scene {
             feedback: crate::feedback::Feedback::default(),
             reduced: false,
             ghost: None,
+            star_guide: false,
         }
     }
 
@@ -152,6 +154,9 @@ impl Scene {
                     if self.reduced { 0. } else { t * 1.8 },
                 );
             }
+        }
+        if self.star_guide && !local.retired() {
+            draw_star_guide(course, local);
         }
         if let Some(ghost) = self.ghost {
             draw_sphere(
@@ -726,6 +731,88 @@ pub fn fitted_text(value: &str, x: f32, baseline: f32, size: f32, width: f32, co
     );
 }
 
+fn draw_star_guide(course: &Course, local: Racer) {
+    let Some(target) = course
+        .stars
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(index, _)| local.stars & (1 << index) == 0)
+        .map(|(_, star)| star)
+        .min_by(|a, b| {
+            a.distance_squared(local.position)
+                .total_cmp(&b.distance_squared(local.position))
+        })
+    else {
+        return;
+    };
+    let origin = local.position + Vec3::Y * 1.55;
+    let direction = (target - origin).normalize_or_zero();
+    let axis = if direction.y.abs() > 0.9 {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let side = direction.cross(axis).normalize_or_zero();
+    let mut mesh = Mesh {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        texture: None,
+    };
+    let shoulder = origin + direction * 0.57;
+    let tip = origin + direction * 1.2;
+    for blade in [side, direction.cross(side)] {
+        let edge = blade * 0.33;
+        let width = blade * 0.11;
+        quad(
+            &mut mesh,
+            [
+                origin - width,
+                origin + width,
+                shoulder + width,
+                shoulder - width,
+            ],
+            MINT,
+        );
+        quad(
+            &mut mesh,
+            [shoulder - edge, shoulder + edge, tip, tip],
+            MINT,
+        );
+    }
+    draw_mesh(&mesh);
+}
+
+#[derive(Default)]
+pub struct RaceHud {
+    standings_open: bool,
+    previous: Option<Racer>,
+    notice: Option<(&'static str, f64)>,
+}
+
+impl RaceHud {
+    fn notice(&mut self, local: Racer) -> Option<&'static str> {
+        let now = get_time();
+        if let Some(previous) = self.previous.replace(local) {
+            let fell = local.effects[FALL_EFFECT] != previous.effects[FALL_EFFECT];
+            let reset = local.effects[RESET_EFFECT] != previous.effects[RESET_EFFECT];
+            let label = match (fell, reset, local.eliminated()) {
+                (true, _, true) => Some("Caída · Sin vidas"),
+                (true, _, false) => Some("Caída · Reaparición"),
+                (false, true, true) => Some("Regreso manual · Sin vidas"),
+                (false, true, false) => Some("Regreso manual al punto de control"),
+                _ => None,
+            };
+            if let Some(label) = label {
+                self.notice = Some((label, now + 1.75));
+            }
+        }
+        self.notice
+            .filter(|(_, until)| now < *until)
+            .map(|(label, _)| label)
+    }
+}
+
 pub fn hud(
     course: &Course,
     local: Racer,
@@ -733,7 +820,7 @@ pub fn hud(
     mode: &str,
     camera: CameraMode,
     compact_vote: bool,
-    (watch, star_pulse): (Option<Racer>, f32),
+    (watch, star_pulse, hud): (Option<Racer>, f32, &mut RaceHud),
 ) {
     let width = screen_width();
     let left = ((width - 32.) * 0.53).clamp(0., 330.);
@@ -769,67 +856,13 @@ pub fn hud(
         mix(GOLD, WHITE, star_pulse * 0.65),
     );
 
-    if !local.retired()
-        && course.name == "Acueducto bifurcado"
-        && let Some((index, _)) = course
-            .stars
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|&(index, star)| {
-                local.stars & (1 << index) == 0 && local.position.z < star.z - 3.
-            })
-    {
-        let section = if index < 2 {
-            "antes del cruce"
-        } else {
-            "tras reunirse las rutas"
-        };
+    if let Some(label) = hud.notice(local) {
         draw_rectangle(16., 122., left, 30., PANEL);
-        fitted_text(
-            &format!("Estrella {} atrás · {section}", index + 1),
-            32.,
-            142.,
-            16.,
-            left - 32.,
-            GOLD,
-        );
+        fitted_text(label, 27., 142., 16., left - 22., GOLD);
     }
 
     if !compact_vote {
-        let right = width - side - 16.;
-        draw_rectangle(right, 16., side, 46. + 25. * racers.len() as f32, PANEL);
-        fitted_text(mode, right + 13., 44., 18., side - 26., MUTED);
-        let mut order = racers.to_vec();
-        order.sort_by_key(|racer| {
-            (
-                !racer.finished,
-                racer.eliminated(),
-                if racer.finished { racer.ticks } else { 0 },
-                racer.id,
-            )
-        });
-        for (index, racer) in order.iter().enumerate() {
-            let y = 68. + index as f32 * 25.;
-            draw_circle(right + 17., y - 5., 4., racer_color(racer.id));
-            let label = if racer.id == local.id {
-                "Tú".to_owned()
-            } else {
-                format!("Canica {}", racer.id)
-            };
-            text(&label, right + 29., y, 17., TEXT);
-            let score = if racer.finished {
-                time_label(racer.ticks)
-            } else if racer.eliminated() {
-                "Sin vidas".to_owned()
-            } else if let Some(lives) = racer.lives {
-                format!("{} · {lives} vidas", racer.stars.count_ones())
-            } else {
-                format!("{}/{}", racer.stars.count_ones(), course.stars.len())
-            };
-            let score_width = text_width(&score, 17.);
-            text(&score, right + side - 11. - score_width, y, 17., MUTED);
-        }
+        standings(course, local, racers, mode, side, hud);
     }
 
     let y = screen_height() - 48.;
@@ -904,6 +937,100 @@ pub fn hud(
             let x = (width - panel_width) / 2.;
             draw_rectangle(x, y - 46., panel_width, 36., PANEL);
             text(&label, x + 16., y - 22., 21., GOLD);
+        }
+    }
+}
+
+fn standings(
+    course: &Course,
+    local: Racer,
+    racers: &[Racer],
+    mode: &str,
+    side: f32,
+    hud: &mut RaceHud,
+) {
+    let right = screen_width() - side - 16.;
+    let collapsible = screen_width() < 560. && racers.len() > 1;
+    let expanded = !collapsible || hud.standings_open;
+    let count = if expanded { racers.len() } else { 1 };
+    let header = if collapsible { 74. } else { 46. };
+    let row = ((screen_height() - header - 96.) / count as f32).clamp(10., 25.);
+    draw_rectangle(right, 16., side, header + row * count as f32, PANEL);
+    fitted_text(mode, right + 13., 44., 18., side - 26., MUTED);
+
+    let mut order = if expanded {
+        racers.to_vec()
+    } else {
+        vec![local]
+    };
+    order.sort_by_key(|racer| {
+        (
+            collapsible && racer.id != local.id,
+            !racer.finished,
+            racer.eliminated(),
+            if racer.finished { racer.ticks } else { 0 },
+            racer.id,
+        )
+    });
+    let text_size = (row * 0.76).min(17.);
+    for (index, racer) in order.iter().enumerate() {
+        let gap = if collapsible && index != 0 { 28. } else { 0. };
+        let y = 44. + row * (index as f32 + 0.94) + gap;
+        draw_circle(
+            right + 14.,
+            y - 4.,
+            (row * 0.18).min(4.),
+            racer_color(racer.id),
+        );
+        let label = if racer.id == local.id {
+            "Tú".to_owned()
+        } else {
+            format!("Canica {}", racer.id)
+        };
+        let score = if racer.finished {
+            time_label(racer.ticks)
+        } else if racer.eliminated() {
+            "Sin vidas".to_owned()
+        } else if let Some(lives) = racer.lives {
+            format!("{} · {lives} vidas", racer.stars.count_ones())
+        } else {
+            format!("{}/{}", racer.stars.count_ones(), course.stars.len())
+        };
+        let score_width = text_width(&score, text_size).min((side - 34.) * 0.56);
+        fitted_text(
+            &label,
+            right + 24.,
+            y,
+            text_size,
+            side - 41. - score_width,
+            TEXT,
+        );
+        fitted_text(
+            &score,
+            right + side - 11. - score_width,
+            y,
+            text_size,
+            score_width,
+            MUTED,
+        );
+    }
+
+    if collapsible {
+        let button = Rect::new(right + 9., 49. + row, (side - 18.).max(0.), 25.);
+        let label = if expanded {
+            "Ocultar resto · Tab"
+        } else {
+            "Ver clasificación · Tab"
+        };
+        if crate::menu::button(
+            button,
+            label,
+            false,
+            Vec2::from(mouse_position()),
+            is_mouse_button_pressed(MouseButton::Left),
+        ) || is_key_pressed(KeyCode::Tab)
+        {
+            hud.standings_open = !expanded;
         }
     }
 }

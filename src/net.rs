@@ -12,12 +12,12 @@ use std::{
 };
 
 pub const PORT: u16 = 40727;
-const VERSION: u8 = 6;
+const VERSION: u8 = 7;
 const TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HEARTBEAT: Duration = Duration::from_millis(250);
 const IO_BOUND: usize = 4096;
-const RACER_SIZE: usize = 33;
+const RACER_SIZE: usize = 35;
 const UNLIMITED_LIVES: u8 = u8::MAX;
 const ROUND_SIZE: usize = 7 + MAX_PLAYERS;
 

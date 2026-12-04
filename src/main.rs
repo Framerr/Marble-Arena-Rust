@@ -45,6 +45,7 @@ struct Play {
     records: Option<records::Records>,
     input: DriveInput,
     last_update: Instant,
+    hud: view::RaceHud,
 }
 
 impl Drop for Play {
@@ -58,6 +59,7 @@ impl Play {
         let mut scene = view::Scene::new(&COURSES[course], 0.);
         scene.camera.mode = camera_mode;
         scene.reduced = reduced;
+        scene.star_guide = true;
         let records = (matches!(session, Session::Solo(_))
             && COURSES[course].name == "Acueducto bifurcado")
             .then(records::Records::load);
@@ -65,6 +67,7 @@ impl Play {
             records,
             input: DriveInput::default(),
             last_update: Instant::now(),
+            hud: view::RaceHud::default(),
             session,
             course,
             scene,
@@ -166,6 +169,7 @@ impl Play {
                 self.course = round.course;
                 self.scene.change_course(&COURSES[self.course]);
                 self.spectator = vote_view::Spectator::default();
+                self.hud = view::RaceHud::default();
             }
             self.round_epoch = Some(round.epoch);
         }
@@ -195,7 +199,7 @@ impl Play {
                 &mode,
                 self.scene.camera.mode,
                 voting && !self.spectator.is_minimized(),
-                (watch, self.scene.star_pulse()),
+                (watch, self.scene.star_pulse(), &mut self.hud),
             );
             if round.is_none() && local.finished {
                 navigation::begin(true);
@@ -326,7 +330,6 @@ async fn main() {
         }
         if let Some(session) = &mut play {
             session.read_input();
-            clear_input_queue();
         }
         let deadline = menu.frame_interval().map(|interval| last_draw + interval);
         let now = update_until(deadline, &mut play, &mut menu);
@@ -334,6 +337,7 @@ async fn main() {
         last_draw = now;
         if let Some(session) = &mut play {
             let result = session.draw(dt);
+            clear_input_queue();
             menu.camera = session.scene.camera.mode;
             if let Err(error) = result {
                 menu.connection_closed(error);

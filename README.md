@@ -16,9 +16,10 @@ Descarga el ZIP de Windows x64 desde la [última versión publicada](https://git
 | C | Alternar entre la cámara fija y la manual |
 | Mover el ratón | Orbitar alrededor de la canica en cámara manual |
 | Rueda | Acercar o alejar la cámara manual |
+| Tab | Mostrar u ocultar el resto de la clasificación en ventanas estrechas |
 | Esc | Volver al menú |
 
-Puedes elegir la cámara desde el menú antes de jugar. En modo manual, el juego captura y oculta el cursor mientras conduces. C lo libera al volver a cámara fija. Los menús y la votación recuperan el cursor. En modo manual, WASD y las flechas se orientan según el giro de la cámara. Las flechas naranjas aceleran al avanzar. Si caes, conservas las estrellas y el tiempo sigue contando. Cada canica recoge sus propias estrellas. Las canicas activas se empujan suavemente en Clásica y rebotan con más fuerza en Tres vidas.
+Puedes elegir la cámara desde el menú antes de jugar. En modo manual, el juego captura y oculta el cursor mientras conduces. C lo libera al volver a cámara fija. Los menús y la votación recuperan el cursor. En modo manual, WASD y las flechas se orientan según el giro de la cámara. Las flechas naranjas aceleran al avanzar. Si caes, conservas las estrellas y el tiempo sigue contando. Cada canica recoge sus propias estrellas. La flecha sobre tu canica orienta hacia la estrella pendiente más cercana. Un aviso breve indica si reapareciste tras una caída o si solicitaste el regreso al punto de control. Las canicas activas se empujan suavemente en Clásica y rebotan con más fuerza en Tres vidas.
 
 En los menús y la votación puedes usar las flechas y **Enter**. En **Ajustes**, el movimiento reducido elimina los adornos animados y conserva las señales fijas y el sonido.
 

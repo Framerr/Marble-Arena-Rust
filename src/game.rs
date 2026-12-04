@@ -73,6 +73,9 @@ impl RaceMode {
     }
 }
 
+pub const FALL_EFFECT: usize = 5;
+pub const RESET_EFFECT: usize = 6;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Racer {
     pub id: u8,
@@ -83,7 +86,7 @@ pub struct Racer {
     pub respawns: u16,
     pub lives: Option<u8>,
     pub camera: CameraSettings,
-    pub effects: [u8; 5],
+    pub effects: [u8; 7],
 }
 
 impl Racer {
@@ -145,7 +148,8 @@ impl Marble {
         position
     }
 
-    fn respawn(&mut self, course: &Course) {
+    fn respawn(&mut self, course: &Course, effect: usize) {
+        self.racer.effects[effect] = self.racer.effects[effect].wrapping_add(1);
         if let Some(lives) = &mut self.racer.lives {
             *lives = lives.saturating_sub(1);
             if *lives == 0 {
@@ -214,7 +218,7 @@ impl Marble {
             self.racer.ticks = self.racer.ticks.saturating_add(1);
         }
         if pressed & (RESET | RESTART) != 0 {
-            self.respawn(course);
+            self.respawn(course, RESET_EFFECT);
             return;
         }
 
@@ -253,7 +257,7 @@ impl Marble {
                 && self.racer.stars.count_ones() as usize == course.stars.len();
         }
         if motion.position.y < -15. {
-            self.respawn(course);
+            self.respawn(course, FALL_EFFECT);
         }
     }
 
@@ -488,6 +492,8 @@ mod tests {
         marble.ground = None;
         marble.step(course, FORWARD.into());
         assert_eq!(marble.racer.lives, Some(2));
+        assert_eq!(marble.racer.effects[FALL_EFFECT], 1);
+        assert_eq!(marble.racer.effects[RESET_EFFECT], 0);
         marble.step(course, RESET.into());
         assert_eq!(marble.racer.lives, Some(1));
         marble.step(course, RESTART.into());
@@ -500,6 +506,8 @@ mod tests {
         assert!(!marble.racer.finished);
         assert_eq!(marble.racer.position, stopped);
         assert_eq!(marble.racer.lives, Some(0));
+        assert_eq!(marble.racer.effects[FALL_EFFECT], 1);
+        assert_eq!(marble.racer.effects[RESET_EFFECT], 2);
     }
 
     #[test]
