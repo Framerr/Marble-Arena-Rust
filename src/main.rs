@@ -34,6 +34,7 @@ struct Play {
     scene: view::Scene,
     clock: SimulationClock,
     round_epoch: Option<u32>,
+    spectator: vote_view::Spectator,
 }
 
 impl Play {
@@ -46,6 +47,7 @@ impl Play {
             scene,
             clock: SimulationClock::default(),
             round_epoch: None,
+            spectator: vote_view::Spectator::default(),
         }
     }
 
@@ -74,6 +76,7 @@ impl Play {
             }
             Session::Host(host) => {
                 host.poll()?;
+                host.set_camera(self.scene.camera.settings());
                 self.clock.advance(dt, input, |input| host.step(input));
                 racers = host.racers().collect();
                 id = 1;
@@ -81,6 +84,7 @@ impl Play {
                 round = Some(host.round());
             }
             Session::Guest(guest) => {
+                guest.camera = self.scene.camera.settings();
                 guest.poll(DriveInput {
                     buttons: input.buttons | std::mem::take(&mut self.clock.pending),
                     ..input
@@ -98,6 +102,7 @@ impl Play {
             {
                 self.course = round.course;
                 self.scene.change_course(&COURSES[self.course]);
+                self.spectator = vote_view::Spectator::default();
             }
             self.round_epoch = Some(round.epoch);
         }
@@ -105,7 +110,14 @@ impl Play {
         let course = &COURSES[self.course];
         if let Some(local) = racers.iter().find(|racer| racer.id == id).copied() {
             racers.sort_by_key(|racer| racer.id == id);
-            self.scene.draw(course, &racers, local, dt, sync);
+            let watch = round.and_then(|round| {
+                if round.can_vote(local) {
+                    self.spectator.followed(local, &racers)
+                } else {
+                    None
+                }
+            });
+            self.scene.draw(course, &racers, local, dt, sync, watch);
             view::hud(
                 course,
                 local,
@@ -113,9 +125,10 @@ impl Play {
                 &mode,
                 self.scene.camera.mode,
                 round.is_some(),
+                watch,
             );
             if let Some(round) = round
-                && let Some(choice) = vote_view::draw(round, local, &racers)
+                && let Some(choice) = vote_view::draw(round, local, &racers, &mut self.spectator)
             {
                 match &mut self.session {
                     Session::Host(host) => host.vote(round.epoch, choice),

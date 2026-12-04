@@ -28,7 +28,7 @@ pub struct RoundView {
 
 impl RoundView {
     pub fn can_vote(self, racer: Racer) -> bool {
-        racer.finished || self.phase == Phase::Voting
+        racer.retired() || self.phase == Phase::Voting
     }
 
     pub fn votes(self, course: usize) -> usize {

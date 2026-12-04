@@ -25,6 +25,29 @@ impl CameraMode {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct CameraSettings {
+    pub manual: bool,
+    pub heading: i16,
+    pub pitch: u8,
+    pub zoom: u8,
+}
+
+impl CameraSettings {
+    pub fn from_wire(manual: u8, heading: i16, pitch: u8, zoom: u8) -> Option<Self> {
+        match manual {
+            0 if heading == 0 && pitch == 0 && zoom == 0 => Some(Self::default()),
+            1 if (28..=137).contains(&pitch) && (50..=190).contains(&zoom) => Some(Self {
+                manual: true,
+                heading,
+                pitch,
+                zoom,
+            }),
+            _ => None,
+        }
+    }
+}
+
 pub struct CameraRig {
     pub mode: CameraMode,
     last_cursor: Option<Vec2>,
@@ -76,6 +99,36 @@ impl CameraRig {
         match self.mode {
             CameraMode::Fixed => 0,
             CameraMode::Manual => (self.yaw * (f32::from(i16::MAX) / PI)).round() as i16,
+        }
+    }
+
+    pub fn settings(&self) -> CameraSettings {
+        if self.mode == CameraMode::Manual {
+            CameraSettings {
+                manual: true,
+                heading: self.heading(),
+                pitch: (self.pitch * 100.).round() as u8,
+                zoom: (self.zoom * 10.).round() as u8,
+            }
+        } else {
+            CameraSettings::default()
+        }
+    }
+
+    pub fn mirror(&mut self, settings: CameraSettings) {
+        let mode = if settings.manual {
+            CameraMode::Manual
+        } else {
+            CameraMode::Fixed
+        };
+        if self.mode != mode {
+            self.reset_follow();
+        }
+        self.mode = mode;
+        if settings.manual {
+            self.yaw = f32::from(settings.heading) * (PI / f32::from(i16::MAX));
+            self.pitch = f32::from(settings.pitch) / 100.;
+            self.zoom = f32::from(settings.zoom) / 10.;
         }
     }
 

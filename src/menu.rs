@@ -2,7 +2,7 @@ use crate::{
     Play, Session,
     camera::CameraMode,
     course::COURSES,
-    game::{Marble, Racer},
+    game::{Marble, RaceMode, Racer},
     net::{Guest, Host, PORT},
     physics::RADIUS,
     view::{self, MINT, MUTED, PANEL, TEXT, fitted_text},
@@ -46,8 +46,82 @@ impl Address {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Home,
+    Solo,
+    Host,
+    Join,
+    Settings,
+}
+
+struct Layout {
+    x: f32,
+    y: f32,
+    width: f32,
+    scale: f32,
+    cursor: Vec2,
+    clicked: bool,
+}
+
+impl Layout {
+    fn new() -> Self {
+        let scale = (screen_height() / 610.).min(1.0);
+        let width = (screen_width() - 24.).clamp(0., 470.);
+        let x = ((screen_width() - width) * 0.13).max(0.);
+        let y = (screen_height() - 520. * scale) * 0.48;
+        Self {
+            x,
+            y,
+            width,
+            scale,
+            cursor: Vec2::from(mouse_position()),
+            clicked: is_mouse_button_pressed(MouseButton::Left),
+        }
+    }
+
+    fn area(&self, x: f32, y: f32, width: f32, height: f32) -> Rect {
+        Rect::new(
+            self.x + x,
+            self.y + y * self.scale,
+            width.max(0.),
+            height * self.scale,
+        )
+    }
+
+    fn action(&self, y: f32, label: &str, primary: bool) -> bool {
+        button(
+            self.area(22., y, self.width - 44., 48.),
+            label,
+            primary,
+            self.cursor,
+            self.clicked,
+        )
+    }
+
+    fn title(&self, title: &str) {
+        let pad = self.area(0., 0., self.width, 520.);
+        draw_rectangle(pad.x, pad.y, pad.w, pad.h, PANEL);
+        draw_rectangle(pad.x, pad.y, pad.w, 3., MINT);
+        self.label(22., 66., title, 36., self.width - 44., TEXT);
+    }
+
+    fn label(&self, x: f32, y: f32, value: &str, size: f32, width: f32, color: Color) {
+        fitted_text(
+            value,
+            self.x + x,
+            self.y + y * self.scale,
+            size * self.scale,
+            width,
+            color,
+        );
+    }
+}
+
 pub struct Menu {
+    page: Page,
     course: usize,
+    mode: RaceMode,
     preview: view::Scene,
     pub camera: CameraMode,
     address: Address,
@@ -59,7 +133,9 @@ pub struct Menu {
 impl Menu {
     pub fn new() -> Self {
         Self {
+            page: Page::Home,
             course: 0,
+            mode: RaceMode::Classic,
             preview: view::Scene::new(&COURSES[0], -4.5),
             camera: CameraMode::default(),
             address: Address::default(),
@@ -74,24 +150,8 @@ impl Menu {
     }
 
     pub fn frame(&mut self, dt: f32) -> Option<Play> {
-        if let Some(receiver) = &self.connecting {
-            match receiver.try_recv() {
-                Ok(Ok(guest)) => {
-                    self.connecting = None;
-                    self.status.clear();
-                    self.editing = false;
-                    return Some(Play::new(Session::Guest(guest), self.course, self.camera));
-                }
-                Ok(Err(error)) => {
-                    self.status = format!("No se pudo conectar · {error}");
-                    self.connecting = None;
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.status = "Se interrumpió el intento de conexión.".to_owned();
-                    self.connecting = None;
-                }
-                Err(TryRecvError::Empty) => {}
-            }
+        if let Some(result) = self.try_connection() {
+            return Some(result);
         }
         let course = &COURSES[self.course];
         let marble = Racer {
@@ -99,143 +159,213 @@ impl Menu {
             position: course.start() + vec3(1.4, RADIUS, 0.9),
             ..Racer::default()
         };
-        self.preview.draw(course, &[marble], marble, dt, false);
+        self.preview
+            .draw(course, &[marble], marble, dt, false, None);
 
-        let width = screen_width();
-        let height = screen_height();
-        let panel_width = width.clamp(1., 490.);
-        draw_rectangle(
-            0.,
-            0.,
-            panel_width,
-            height,
-            Color::from_rgba(12, 21, 33, 248),
-        );
-        if width > panel_width {
-            draw_rectangle(
-                panel_width,
-                0.,
-                2.,
-                height,
-                Color::from_rgba(68, 109, 124, 255),
+        let layout = Layout::new();
+        let title = match self.page {
+            Page::Home => "Marble Arena",
+            Page::Solo => "Jugar solo",
+            Page::Host => "Crear partida",
+            Page::Join => "Unirse por IP",
+            Page::Settings => "Ajustes",
+        };
+        layout.title(title);
+        if self.page != Page::Home
+            && (layout.action(463., "Volver", false) || is_key_pressed(KeyCode::Escape))
+        {
+            self.go_to(Page::Home);
+            return None;
+        }
+        let game = match self.page {
+            Page::Home => {
+                self.home(&layout);
+                None
+            }
+            Page::Solo | Page::Host => self.create(&layout),
+            Page::Join => {
+                self.join(&layout);
+                None
+            }
+            Page::Settings => {
+                self.settings(&layout);
+                None
+            }
+        };
+        if !self.status.is_empty() {
+            layout.label(
+                22.,
+                if self.page == Page::Home { 485. } else { 452. },
+                &self.status,
+                17.,
+                layout.width - 44.,
+                Color::from_rgba(255, 170, 140, 255),
             );
         }
-        let x = (panel_width * 0.075).clamp(12., 36.);
-        let w = (panel_width - x * 2.).max(40.);
-        let scale = (height / 650.).clamp(0.54, 1.);
-        let y = ((height - 620. * scale) * 0.35).max(5.);
-        let at = |line: f32| y + line * scale;
-        let clicked = is_mouse_button_pressed(MouseButton::Left);
-        let cursor = Vec2::from(mouse_position());
-        draw_rectangle(x, at(31.), 34., 3., MINT);
-        fitted_text("Marble Arena", x, at(82.), 53. * scale, w, TEXT);
-        fitted_text(
-            "Contrarreloj de canicas",
-            x,
-            at(118.),
-            23. * scale,
-            w,
-            MUTED,
-        );
+        game
+    }
 
-        let gap = 9.;
-        let half = (w - gap) / 2.;
-        fitted_text("Circuito", x, at(163.), 19. * scale, half, MINT);
-        fitted_text(
-            COURSES[self.course].difficulty,
-            x + half + gap,
-            at(163.),
-            17. * scale,
-            half,
-            MUTED,
-        );
+    fn go_to(&mut self, page: Page) {
+        self.page = page;
+        self.status.clear();
+        self.editing = false;
+        self.address.selected = false;
+        self.connecting = None;
+    }
+
+    fn home(&mut self, layout: &Layout) {
+        for (page, label, y) in [
+            (Page::Solo, "Jugar solo", 119.),
+            (Page::Host, "Crear partida", 185.),
+            (Page::Join, "Unirse por IP", 251.),
+            (Page::Settings, "Ajustes", 317.),
+        ] {
+            if layout.action(y, label, page == Page::Solo) {
+                self.go_to(page);
+            }
+        }
+        while get_char_pressed().is_some() {}
+    }
+
+    fn create(&mut self, layout: &Layout) -> Option<Play> {
+        let host = self.page == Page::Host;
+        let width = layout.width - 44.;
+        let half = (width - 10.) / 2.;
+        layout.label(22., 103., "Circuito inicial", 19., width, MINT);
         for (index, candidate) in COURSES.iter().enumerate() {
-            let item = Rect::new(
-                x + (index % 2) as f32 * (half + gap),
-                at(174. + 44. * (index / 2) as f32),
+            let item = layout.area(
+                22. + (index % 2) as f32 * (half + 10.),
+                116. + (index / 2) as f32 * 44.,
                 half,
-                38. * scale,
+                36.,
             );
             if button(
                 item,
                 candidate.name,
                 self.course == index,
-                cursor,
-                clicked && self.connecting.is_none(),
+                layout.cursor,
+                layout.clicked,
             ) {
                 self.course = index;
-                self.preview = view::Scene::new(candidate, -4.5);
+                self.preview.change_course(candidate);
             }
         }
-        fitted_text(
-            COURSES[self.course].description,
-            x,
-            at(326.),
-            18. * scale,
-            w,
-            MUTED,
-        );
-
-        let can_start = clicked && self.connecting.is_none();
-        if button(
-            Rect::new(x, at(348.), half, 51. * scale),
-            "Jugar solo",
-            true,
-            cursor,
-            can_start,
-        ) {
-            self.status.clear();
-            self.editing = false;
-            return Some(Play::new(
-                Session::Solo(Marble::new(1, &COURSES[self.course])),
-                self.course,
-                self.camera,
-            ));
-        }
-        if button(
-            Rect::new(x + half + gap, at(348.), half, 51. * scale),
-            "Crear partida",
-            false,
-            cursor,
-            can_start,
-        ) {
-            match Host::bind(self.course) {
-                Ok(host) => {
-                    self.status.clear();
-                    self.editing = false;
-                    return Some(Play::new(Session::Host(host), self.course, self.camera));
+        let course = &COURSES[self.course];
+        layout.label(22., 259., course.difficulty, 17., width, MINT);
+        layout.label(22., 281., course.description, 17., width, MUTED);
+        if host {
+            layout.label(22., 307., "Modo de juego", 17., width, MINT);
+            for (index, mode) in [RaceMode::Classic, RaceMode::ThreeLives]
+                .into_iter()
+                .enumerate()
+            {
+                let item = layout.area(22. + index as f32 * (half + 10.), 317., half, 36.);
+                if button(
+                    item,
+                    mode.label(),
+                    self.mode == mode,
+                    layout.cursor,
+                    layout.clicked,
+                ) {
+                    self.mode = mode;
                 }
-                Err(error) => self.status = format!("No se pudo abrir el puerto {PORT} · {error}"),
             }
+            let hint = if self.mode == RaceMode::ThreeLives {
+                "Tres vidas por circuito. Cada caída o vuelta al control gasta una."
+            } else {
+                "Vidas ilimitadas. Las canicas pueden chocar en ambos modos."
+            };
+            layout.label(22., 374., hint, 17., width, MUTED);
         }
+        if !layout.action(385., if host { "Abrir sala" } else { "Empezar" }, true) {
+            return None;
+        }
+        let session = if host {
+            match Host::bind(self.course, self.mode) {
+                Ok(host) => Session::Host(host),
+                Err(error) => {
+                    self.status = format!("No se pudo abrir el puerto {PORT} · {error}");
+                    return None;
+                }
+            }
+        } else {
+            Session::Solo(Marble::new(1, course))
+        };
+        let play = Play::new(session, self.course, self.camera);
+        self.go_to(Page::Home);
+        Some(play)
+    }
 
-        let label_width = w * 0.26;
-        let option = (w - label_width - gap) / 2.;
-        fitted_text("Cámara", x, at(427.), 18. * scale, label_width, MINT);
+    fn settings(&mut self, layout: &Layout) {
+        let width = layout.width - 44.;
+        let half = (width - 10.) / 2.;
+        layout.label(22., 119., "Cámara", 22., width, MINT);
         for (index, mode) in [CameraMode::Fixed, CameraMode::Manual]
             .into_iter()
             .enumerate()
         {
+            let item = layout.area(22. + index as f32 * (half + 10.), 137., half, 45.);
             if button(
-                Rect::new(
-                    x + label_width + (option + gap) * index as f32,
-                    at(405.),
-                    option,
-                    30. * scale,
-                ),
+                item,
                 mode.label(),
                 self.camera == mode,
-                cursor,
-                clicked,
+                layout.cursor,
+                layout.clicked,
             ) {
                 self.camera = mode;
             }
         }
+        layout.label(
+            22.,
+            220.,
+            "C permite cambiar de cámara durante la partida.",
+            18.,
+            width,
+            MUTED,
+        );
+        layout.label(
+            22.,
+            248.,
+            "En modo manual, arrastra con el botón derecho y usa la rueda.",
+            18.,
+            width,
+            MUTED,
+        );
+    }
 
-        fitted_text("Dirección del anfitrión", x, at(447.), 19. * scale, w, MINT);
-        let field = Rect::new(x, at(460.), w, 46. * scale);
-        if clicked {
-            self.editing = field.contains(cursor);
+    fn try_connection(&mut self) -> Option<Play> {
+        match self.connecting.as_ref()?.try_recv() {
+            Ok(Ok(guest)) => {
+                let play = Play::new(Session::Guest(guest), self.course, self.camera);
+                self.go_to(Page::Home);
+                Some(play)
+            }
+            Ok(Err(error)) => {
+                self.status = format!("No se pudo conectar · {error}");
+                self.connecting = None;
+                None
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.status = "Se interrumpió el intento de conexión.".to_owned();
+                self.connecting = None;
+                None
+            }
+            Err(TryRecvError::Empty) => None,
+        }
+    }
+
+    fn join(&mut self, layout: &Layout) {
+        layout.label(
+            22.,
+            124.,
+            "Dirección del anfitrión",
+            21.,
+            layout.width - 44.,
+            MINT,
+        );
+        let field = layout.area(22., 142., layout.width - 44., 48.);
+        if layout.clicked {
+            self.editing = field.contains(layout.cursor) && self.connecting.is_none();
             self.address.selected = false;
         }
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
@@ -262,6 +392,7 @@ impl Menu {
                 self.address.insert(c.encode_utf8(&mut [0; 4]));
             }
         }
+
         draw_rectangle(field.x, field.y, field.w, field.h, PANEL);
         draw_rectangle_lines(
             field.x,
@@ -269,11 +400,7 @@ impl Menu {
             field.w,
             field.h,
             1.,
-            if self.editing {
-                MINT
-            } else {
-                Color::from_rgba(65, 92, 113, 255)
-            },
+            if self.editing { MINT } else { MUTED },
         );
         let (display, color) = if self.address.value.is_empty() {
             ("IP del anfitrión · Ctrl+V", MUTED)
@@ -282,36 +409,29 @@ impl Menu {
         };
         if self.editing && self.address.selected && !self.address.value.is_empty() {
             draw_rectangle(
-                x + 8.,
+                field.x + 8.,
                 field.y + field.h * 0.17,
-                w - 16.,
+                (field.w - 16.).max(0.),
                 field.h * 0.66,
                 Color::from_rgba(47, 86, 109, 255),
             );
         }
         fitted_text(
             display,
-            x + 12.,
+            field.x + 12.,
             field.y + field.h * 0.65,
-            20. * scale,
-            w - 24.,
+            20. * layout.scale,
+            field.w - 24.,
             color,
         );
 
         let joining = self.connecting.is_some();
-        let enter = self.editing && is_key_pressed(KeyCode::Enter);
-        let join_button = button(
-            Rect::new(x, at(518.), w, 47. * scale),
-            if joining {
-                "Conectando…"
-            } else {
-                "Unirse por IP"
-            },
-            false,
-            cursor,
-            can_start,
+        let submit = layout.action(
+            212.,
+            if joining { "Conectando…" } else { "Unirse" },
+            !joining,
         );
-        if !joining && (join_button || enter) {
+        if !joining && (submit || (self.editing && is_key_pressed(KeyCode::Enter))) {
             if self.address.value.is_empty() {
                 self.status = "Introduce la IP del anfitrión.".to_owned();
             } else {
@@ -322,28 +442,9 @@ impl Menu {
                 });
                 self.connecting = Some(receiver);
                 self.status.clear();
+                self.editing = false;
             }
         }
-        if self.status.is_empty() {
-            fitted_text(
-                &format!("Hasta 8 jugadores · Puerto TCP {PORT}"),
-                x,
-                at(604.),
-                17. * scale,
-                w,
-                MUTED,
-            );
-        } else {
-            fitted_text(
-                &self.status,
-                x,
-                at(604.),
-                17. * scale,
-                w,
-                Color::from_rgba(255, 170, 140, 255),
-            );
-        }
-        None
     }
 }
 

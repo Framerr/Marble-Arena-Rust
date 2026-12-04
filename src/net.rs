@@ -1,6 +1,7 @@
 use crate::{
+    camera::CameraSettings,
     course::COURSES,
-    game::{DriveInput, MAX_PLAYERS, Marble, Racer},
+    game::{DriveInput, MAX_PLAYERS, Marble, RaceMode, Racer, STARTING_LIVES},
     round::{NO_VOTE, Phase, Round, RoundView},
 };
 use macroquad::math::vec3;
@@ -11,12 +12,13 @@ use std::{
 };
 
 pub const PORT: u16 = 40727;
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 const TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HEARTBEAT: Duration = Duration::from_millis(250);
 const IO_BOUND: usize = 4096;
-const RACER_SIZE: usize = 22;
+const RACER_SIZE: usize = 28;
+const UNLIMITED_LIVES: u8 = u8::MAX;
 const ROUND_SIZE: usize = 7 + MAX_PLAYERS;
 
 fn invalid() -> io::Error {
@@ -120,24 +122,26 @@ struct Peer {
 pub struct Host {
     listener: TcpListener,
     round: Round,
+    mode: RaceMode,
     peers: Vec<Peer>,
     local: Marble,
     ticks: u32,
 }
 
 impl Host {
-    pub fn bind(course: usize) -> io::Result<Self> {
-        Self::listen(course, SocketAddr::from(([0, 0, 0, 0], PORT)))
+    pub fn bind(course: usize, mode: RaceMode) -> io::Result<Self> {
+        Self::listen(course, mode, SocketAddr::from(([0, 0, 0, 0], PORT)))
     }
 
-    fn listen(course: usize, address: SocketAddr) -> io::Result<Self> {
+    fn listen(course: usize, mode: RaceMode, address: SocketAddr) -> io::Result<Self> {
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
             listener,
             round: Round::new(course, 0),
+            mode,
             peers: Vec::new(),
-            local: Marble::new(1, &COURSES[course]),
+            local: Marble::multiplayer(1, &COURSES[course], mode),
             ticks: 0,
         })
     }
@@ -164,7 +168,11 @@ impl Host {
                         self.round.clear_vote(id);
                         self.peers.push(Peer {
                             wire,
-                            marble: Marble::new(id, &COURSES[self.round.view.course]),
+                            marble: Marble::multiplayer(
+                                id,
+                                &COURSES[self.round.view.course],
+                                self.mode,
+                            ),
                             input: DriveInput::default(),
                             pulses: 0,
                             ready: false,
@@ -182,10 +190,11 @@ impl Host {
             let result = peer.wire.receive(|packet| {
                 match packet {
                     [b'J', VERSION] if !peer.ready => peer.ready = true,
-                    [b'I', a, b, c, d, buttons, low, high] if peer.ready => {
+                    [b'I', a, b, c, d, buttons, low, high, camera @ ..] if peer.ready => {
                         if u32::from_le_bytes([*a, *b, *c, *d]) != self.round.view.epoch {
                             return Ok(());
                         }
+                        peer.marble.racer.camera = decode_camera(camera)?;
                         peer.pulses |= buttons
                             & !peer.input.buttons
                             & (crate::game::JUMP | crate::game::RESET | crate::game::RESTART);
@@ -225,15 +234,19 @@ impl Host {
         self.round.vote(self.local.racer, epoch, course);
     }
 
+    pub fn set_camera(&mut self, camera: CameraSettings) {
+        self.local.racer.camera = camera;
+    }
+
     pub fn step(&mut self, input: DriveInput) {
         let old_phase = self.round.view.phase;
         if old_phase != Phase::Voting {
             let course = &COURSES[self.round.view.course];
-            if !self.local.racer.finished {
+            if !self.local.racer.retired() {
                 self.local.step(course, input);
             }
             for peer in &mut self.peers {
-                if peer.ready && !peer.marble.racer.finished {
+                if peer.ready && !peer.marble.racer.retired() {
                     peer.marble.step(
                         course,
                         DriveInput {
@@ -243,20 +256,37 @@ impl Host {
                     );
                 }
             }
+            let mut active = Vec::with_capacity(MAX_PLAYERS);
+            active.push(&mut self.local);
+            active.extend(
+                self.peers
+                    .iter_mut()
+                    .filter(|peer| peer.ready)
+                    .map(|peer| &mut peer.marble),
+            );
+            for _ in 0..2 {
+                for index in 0..active.len() {
+                    let (left, right) = active.split_at_mut(index + 1);
+                    for other in right {
+                        left[index].collide(other, course);
+                    }
+                }
+            }
         }
         let (connected, finished) = self.racers().fold((0, 0), |(connected, finished), racer| {
             let bit = 1 << (racer.id - 1);
             (
                 connected | bit,
-                finished | if racer.finished { bit } else { 0 },
+                finished | if racer.retired() { bit } else { 0 },
             )
         });
         let winner = self.round.update(connected, finished, Instant::now());
         if let Some(course) = winner {
             self.round = Round::new(course, self.round.view.epoch.wrapping_add(1));
-            self.local = Marble::new(1, &COURSES[course]);
+            self.local = Marble::multiplayer(1, &COURSES[course], self.mode);
             for peer in &mut self.peers {
-                peer.marble = Marble::new(peer.marble.racer.id, &COURSES[course]);
+                peer.marble =
+                    Marble::multiplayer(peer.marble.racer.id, &COURSES[course], self.mode);
                 peer.input = DriveInput::default();
                 peer.pulses = 0;
             }
@@ -281,6 +311,8 @@ pub struct Guest {
     pub round: Option<RoundView>,
     last_sent: Instant,
     last_input: DriveInput,
+    pub camera: CameraSettings,
+    last_camera: CameraSettings,
 }
 
 impl Guest {
@@ -309,6 +341,8 @@ impl Guest {
             round: None,
             last_sent: Instant::now(),
             last_input: DriveInput::default(),
+            camera: CameraSettings::default(),
+            last_camera: CameraSettings::default(),
         })
     }
 
@@ -319,12 +353,17 @@ impl Guest {
     }
 
     pub fn poll(&mut self, input: DriveInput) -> io::Result<()> {
-        if input != self.last_input || self.last_sent.elapsed() >= HEARTBEAT {
+        if input != self.last_input
+            || self.camera != self.last_camera
+            || self.last_sent.elapsed() >= HEARTBEAT
+        {
             let [low, high] = input.heading.to_le_bytes();
             let [a, b, c, d] = self.round.map_or(0, |round| round.epoch).to_le_bytes();
-            self.wire
-                .send(&[b'I', a, b, c, d, input.buttons, low, high])?;
+            let mut packet = vec![b'I', a, b, c, d, input.buttons, low, high];
+            encode_camera(&mut packet, self.camera);
+            self.wire.send(&packet)?;
             self.last_input = input;
+            self.last_camera = self.camera;
             self.last_sent = Instant::now();
         }
         self.wire.flush()?;
@@ -396,6 +435,25 @@ fn decode_round(payload: &[u8]) -> io::Result<(RoundView, &[u8])> {
     ))
 }
 
+fn encode_camera(packet: &mut Vec<u8>, camera: CameraSettings) {
+    let [low, high] = camera.heading.to_le_bytes();
+    packet.extend_from_slice(&[
+        u8::from(camera.manual),
+        low,
+        high,
+        camera.pitch,
+        camera.zoom,
+    ]);
+}
+
+fn decode_camera(bytes: &[u8]) -> io::Result<CameraSettings> {
+    let [manual, low, high, pitch, zoom] = *bytes else {
+        return Err(invalid());
+    };
+    CameraSettings::from_wire(manual, i16::from_le_bytes([low, high]), pitch, zoom)
+        .ok_or_else(invalid)
+}
+
 fn encode_racer(packet: &mut Vec<u8>, racer: Racer) {
     packet.push(racer.id);
     for value in racer.position.to_array() {
@@ -405,6 +463,8 @@ fn encode_racer(packet: &mut Vec<u8>, racer: Racer) {
     packet.extend_from_slice(&racer.ticks.to_le_bytes());
     packet.push(u8::from(racer.finished));
     packet.extend_from_slice(&racer.respawns.to_le_bytes());
+    packet.push(racer.lives.unwrap_or(UNLIMITED_LIVES));
+    encode_camera(packet, racer.camera);
 }
 
 fn decode_racers(payload: &[u8]) -> io::Result<Vec<Racer>> {
@@ -431,6 +491,8 @@ fn decode_racers(payload: &[u8]) -> io::Result<Vec<Racer>> {
                 || !position.is_finite()
                 || position.abs().max_element() > 1024.
                 || record[19] > 1
+                || (record[22] != UNLIMITED_LIVES && record[22] > STARTING_LIVES)
+                || (record[22] == 0 && record[19] != 0)
             {
                 return Err(invalid());
             }
@@ -442,6 +504,8 @@ fn decode_racers(payload: &[u8]) -> io::Result<Vec<Racer>> {
                 ticks: u32::from_le_bytes([record[15], record[16], record[17], record[18]]),
                 finished: record[19] != 0,
                 respawns: u16::from_le_bytes([record[20], record[21]]),
+                lives: (record[22] != UNLIMITED_LIVES).then_some(record[22]),
+                camera: decode_camera(&record[23..])?,
             })
         })
         .collect()
@@ -456,7 +520,11 @@ mod tests {
     fn early_and_final_ballots_change_the_course_for_the_entire_room() -> io::Result<()> {
         let start = 0;
         let next = 4;
-        let mut host = Host::listen(start, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let mut host = Host::listen(
+            start,
+            RaceMode::Classic,
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+        )?;
         let mut guest = Guest::connect(&host.listener.local_addr()?.to_string())?;
         let deadline = Instant::now() + CONNECT_TIMEOUT;
 
@@ -522,9 +590,66 @@ mod tests {
     }
 
     #[test]
+    fn eliminated_guest_can_vote_and_the_next_circuit_restores_lives() -> io::Result<()> {
+        let mut host = Host::listen(
+            0,
+            RaceMode::ThreeLives,
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+        )?;
+        let mut guest = Guest::connect(&host.listener.local_addr()?.to_string())?;
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+        let pump = |host: &mut Host, guest: &mut Guest| -> io::Result<()> {
+            host.poll()?;
+            for _ in 0..4 {
+                host.step(0.into());
+            }
+            host.poll()?;
+            guest.poll(0.into())?;
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+            Ok(())
+        };
+        while guest.round.is_none() {
+            pump(&mut host, &mut guest)?;
+        }
+        let peer = &mut host.peers[0].marble;
+        for _ in 0..3 {
+            peer.step(&COURSES[0], crate::game::RESET.into());
+            peer.step(&COURSES[0], 0.into());
+        }
+        while !guest.racers[1].eliminated() {
+            pump(&mut host, &mut guest)?;
+        }
+        assert_eq!(guest.round.unwrap().phase, Phase::Grace);
+        assert_eq!(guest.racers[1].ticks, 0);
+        guest.vote(0, 2)?;
+        while guest.round.unwrap().ballots[1] == NO_VOTE {
+            pump(&mut host, &mut guest)?;
+        }
+        assert!(!host.local.racer.retired());
+        host.local.racer.finished = true;
+        host.vote(0, 2);
+        while guest.round.unwrap().epoch == 0 {
+            pump(&mut host, &mut guest)?;
+        }
+        assert_eq!(guest.round.unwrap().course, 2);
+        assert!(
+            guest
+                .racers
+                .iter()
+                .all(|racer| racer.lives == Some(3) && !racer.retired())
+        );
+        Ok(())
+    }
+
+    #[test]
     fn tap_between_host_ticks_still_jumps_on_the_selected_course() -> io::Result<()> {
         let course = 4;
-        let mut host = Host::listen(course, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let mut host = Host::listen(
+            course,
+            RaceMode::Classic,
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+        )?;
         let mut guest = Guest::connect(&host.listener.local_addr()?.to_string())?;
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         let id = loop {
@@ -559,10 +684,15 @@ mod tests {
     #[test]
     fn loopback_synchronizes_camera_relative_movement_for_two_guests() -> io::Result<()> {
         let course = COURSES.len() - 1;
-        let mut host = Host::listen(course, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let mut host = Host::listen(
+            course,
+            RaceMode::Classic,
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+        )?;
         let address = host.listener.local_addr()?.to_string();
         let mut first = Guest::connect(&address)?;
         let mut second = Guest::connect(&address)?;
+        first.camera = CameraSettings::from_wire(1, 16383, 73, 90).unwrap();
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         while Instant::now() < deadline {
             first.poll(DriveInput {
@@ -581,9 +711,13 @@ mod tests {
                 assert_eq!(second_course, course);
                 assert_ne!(first_id, second_id);
                 if let Some(moving) = second.racers.iter().find(|racer| racer.id == first_id)
-                    && moving.position.x < -0.5
+                    && moving.position.x < -1.1
                 {
                     assert_eq!(second.racers.len(), 3);
+                    assert_eq!(moving.camera, first.camera);
+                    let room_host = second.racers.iter().find(|racer| racer.id == 1).unwrap();
+                    assert!(room_host.position.x < COURSES[course].start().x - 1.81);
+
                     assert!((moving.position.z - COURSES[course].start().z).abs() < 0.02);
                     drop(first);
                     while Instant::now() < deadline {

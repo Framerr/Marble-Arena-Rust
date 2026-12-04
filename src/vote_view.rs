@@ -7,8 +7,56 @@ use crate::{
 };
 use macroquad::prelude::*;
 
-pub fn draw(round: RoundView, local: Racer, racers: &[Racer]) -> Option<u8> {
-    let count = racers.iter().filter(|racer| racer.finished).count();
+#[derive(Default)]
+pub struct Spectator {
+    minimized: bool,
+    watching: Option<u8>,
+}
+
+impl Spectator {
+    pub fn followed(&mut self, local: Racer, racers: &[Racer]) -> Option<Racer> {
+        if !self.minimized && !local.eliminated() {
+            return None;
+        }
+        let targets = || {
+            racers
+                .iter()
+                .copied()
+                .filter(|racer| !racer.retired() && racer.id != local.id)
+        };
+        let target = targets()
+            .find(|racer| self.watching == Some(racer.id))
+            .or_else(|| {
+                targets()
+                    .filter(|racer| racer.id > self.watching.unwrap_or(0))
+                    .min_by_key(|racer| racer.id)
+            })
+            .or_else(|| targets().min_by_key(|racer| racer.id));
+        self.watching = target.map(|racer| racer.id);
+        target
+    }
+
+    fn cycle(&mut self, local: Racer, racers: &[Racer], next: bool) {
+        let mut ids: Vec<_> = racers
+            .iter()
+            .filter(|racer| !racer.retired() && racer.id != local.id)
+            .map(|racer| racer.id)
+            .collect();
+        ids.sort_unstable();
+        if let Some(index) = ids.iter().position(|&id| Some(id) == self.watching) {
+            let offset = if next { 1 } else { ids.len() - 1 };
+            self.watching = Some(ids[(index + offset) % ids.len()]);
+        }
+    }
+}
+
+pub fn draw(
+    round: RoundView,
+    local: Racer,
+    racers: &[Racer],
+    spectator: &mut Spectator,
+) -> Option<u8> {
+    let count = racers.iter().filter(|racer| racer.retired()).count();
     let size = screen_width();
     if !round.can_vote(local) {
         if round.phase == Phase::Grace {
@@ -18,7 +66,7 @@ pub fn draw(round: RoundView, local: Racer, racers: &[Racer]) -> Option<u8> {
             draw_rectangle(x, y, width, 34., PANEL);
             fitted_text(
                 &format!(
-                    "Fin de carrera en {} s · {count}/{} en meta",
+                    "Fin de carrera en {} s · {count}/{} ya han terminado",
                     round.seconds,
                     racers.len()
                 ),
@@ -28,6 +76,63 @@ pub fn draw(round: RoundView, local: Racer, racers: &[Racer]) -> Option<u8> {
                 width - 24.,
                 TEXT,
             );
+        }
+        return None;
+    }
+
+    let cursor = Vec2::from(mouse_position());
+    let clicked = is_mouse_button_pressed(MouseButton::Left);
+    let watching = racers
+        .iter()
+        .find(|racer| Some(racer.id) == spectator.watching);
+    let players_left = racers
+        .iter()
+        .filter(|racer| !racer.retired() && racer.id != local.id)
+        .count();
+    let deadline = match round.phase {
+        Phase::Racing => "Esperando a los demás".to_owned(),
+        Phase::Grace => format!("Fin de carrera en {} s", round.seconds),
+        Phase::Voting => format!("Cambio de circuito en {} s", round.seconds),
+    };
+    if spectator.minimized {
+        let width = (size - 32.).clamp(0., 440.);
+        let x = (size - width) / 2.;
+        let y = screen_height() - 161.;
+        draw_rectangle(x, y, width, 76., PANEL);
+        let status = watching.map_or_else(
+            || deadline.clone(),
+            |racer| format!("Canica {} · {deadline}", racer.id),
+        );
+        fitted_text(&status, x + 12., y + 23., 17., width - 24., TEXT);
+        let center = x + width / 2.;
+        if button(
+            Rect::new(center - width * 0.21, y + 35., width * 0.42, 30.),
+            "Ver votación",
+            true,
+            cursor,
+            clicked,
+        ) {
+            spectator.minimized = false;
+        }
+        if players_left > 1 {
+            if button(
+                Rect::new(x + 7., y + 35., width * 0.25, 30.),
+                "Anterior",
+                false,
+                cursor,
+                clicked,
+            ) {
+                spectator.cycle(local, racers, false);
+            }
+            if button(
+                Rect::new(x + width * 0.75 - 7., y + 35., width * 0.25, 30.),
+                "Siguiente",
+                false,
+                cursor,
+                clicked,
+            ) {
+                spectator.cycle(local, racers, true);
+            }
         }
         return None;
     }
@@ -50,17 +155,14 @@ pub fn draw(round: RoundView, local: Racer, racers: &[Racer]) -> Option<u8> {
         x + 16.,
         baseline(35.),
         26. * scale,
-        width - 32.,
+        width * 0.67 - 20.,
         MINT,
     );
 
     let status = match round.phase {
-        Phase::Racing => format!("{count}/{} en meta · Esperando a los demás", racers.len()),
-        Phase::Grace => format!(
-            "{count}/{} en meta · Fin de carrera en {} s",
-            racers.len(),
-            round.seconds
-        ),
+        Phase::Racing | Phase::Grace => {
+            format!("{count}/{} ya han terminado · {deadline}", racers.len())
+        }
         Phase::Voting => format!(
             "{ballots}/{} han votado · Cambio en {} s",
             racers.len(),
@@ -75,8 +177,23 @@ pub fn draw(round: RoundView, local: Racer, racers: &[Racer]) -> Option<u8> {
         width - 32.,
         TEXT,
     );
-    let cursor = Vec2::from(mouse_position());
-    let clicked = is_mouse_button_pressed(MouseButton::Left);
+    if players_left > 0
+        && button(
+            Rect::new(
+                x + width * 0.69,
+                baseline(11.),
+                width * 0.29 - 6.,
+                32. * scale,
+            ),
+            "Espectar",
+            false,
+            cursor,
+            clicked,
+        )
+    {
+        spectator.minimized = true;
+        return None;
+    }
     let gap = 8.;
     let option_width = ((width - 32. - gap) / 2.).max(0.);
     let mut choice = None;
@@ -99,6 +216,8 @@ pub fn draw(round: RoundView, local: Racer, racers: &[Racer]) -> Option<u8> {
     }
     let footer = if local.finished {
         format!("Tiempo · {}", time_label(local.ticks))
+    } else if local.eliminated() {
+        "Sin vidas · Carrera sin tiempo".to_owned()
     } else {
         "Se cerró la carrera. Ya puedes votar.".to_owned()
     };
@@ -111,4 +230,37 @@ pub fn draw(round: RoundView, local: Racer, racers: &[Racer]) -> Option<u8> {
         MUTED,
     );
     choice
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn follows_an_active_player_and_switches_when_the_target_finishes() {
+        let local = Racer {
+            id: 1,
+            lives: Some(0),
+            ..Racer::default()
+        };
+        let mut players = [
+            local,
+            Racer {
+                id: 2,
+                ..Racer::default()
+            },
+            Racer {
+                id: 3,
+                ..Racer::default()
+            },
+        ];
+        let mut spectator = Spectator::default();
+        assert_eq!(spectator.followed(local, &players).unwrap().id, 2);
+        spectator.cycle(local, &players, true);
+        assert_eq!(spectator.followed(local, &players).unwrap().id, 3);
+        players[2].finished = true;
+        assert_eq!(spectator.followed(local, &players).unwrap().id, 2);
+        players[1].lives = Some(0);
+        assert!(spectator.followed(local, &players).is_none());
+    }
 }

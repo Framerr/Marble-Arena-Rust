@@ -48,6 +48,8 @@ pub struct Scene {
     platforms: Mesh,
     marbles: [Option<MarbleView>; MAX_PLAYERS],
     pub camera: CameraRig,
+    spectator_camera: CameraRig,
+    watched: Option<u8>,
 }
 
 impl Scene {
@@ -56,6 +58,8 @@ impl Scene {
             platforms: build_track(course),
             marbles: std::array::from_fn(|_| None),
             camera: CameraRig::new(camera_offset),
+            spectator_camera: CameraRig::new(0.),
+            watched: None,
         }
     }
 
@@ -63,17 +67,41 @@ impl Scene {
         self.platforms = build_track(course);
         self.marbles.fill_with(|| None);
         self.camera.reset_follow();
+        self.spectator_camera.reset_follow();
+        self.watched = None;
     }
 
-    pub fn draw(&mut self, course: &Course, racers: &[Racer], local: Racer, dt: f32, sync: bool) {
+    pub fn draw(
+        &mut self,
+        course: &Course,
+        racers: &[Racer],
+        local: Racer,
+        dt: f32,
+        sync: bool,
+        watch: Option<Racer>,
+    ) {
         let t = get_time() as f32;
+        let camera = if let Some(target) = watch {
+            if self.watched != Some(target.id) {
+                self.spectator_camera.reset_follow();
+            }
+            self.spectator_camera.mirror(target.camera);
+            self.spectator_camera.follow(target, dt)
+        } else {
+            if self.watched.is_some() {
+                self.camera.reset_follow();
+            }
+            self.camera.follow(local, dt)
+        };
+        self.watched = watch.map(|racer| racer.id);
+        let point_of_view = watch.unwrap_or(local);
         backdrop();
-        set_camera(&self.camera.follow(local, dt));
+        set_camera(&camera);
         draw_environment(course);
         draw_mesh(&self.platforms);
         draw_landing_gates(course);
         for (index, star) in course.stars.iter().enumerate() {
-            if local.stars & (1 << index) == 0 {
+            if point_of_view.stars & (1 << index) == 0 {
                 draw_star(
                     *star + Vec3::Y * ((t * 3. + index as f32).sin() * 0.12 + 0.12),
                     t * 1.8,
@@ -81,7 +109,7 @@ impl Scene {
             }
         }
         let mut present = [false; MAX_PLAYERS];
-        for racer in racers {
+        for racer in racers.iter().filter(|racer| !racer.eliminated()) {
             let index = usize::from(racer.id) - 1;
             present[index] = true;
             let marble = self.marbles[index].get_or_insert(MarbleView {
@@ -540,6 +568,7 @@ pub fn hud(
     mode: &str,
     camera: CameraMode,
     networked: bool,
+    watch: Option<Racer>,
 ) {
     let width = screen_width();
     let left = ((width - 32.) * 0.53).clamp(0., 330.);
@@ -547,18 +576,26 @@ pub fn hud(
     draw_rectangle(16., 16., left, 102., PANEL);
     draw_rectangle(16., 16., 3., 102., MINT);
     fitted_text(course.name, 32., 48., 26., left - 32., TEXT);
-    text(time_label(local.ticks), 32., 80., 28., MINT);
-    text(
+    let timer = if local.eliminated() {
+        "Sin tiempo".to_owned()
+    } else {
+        time_label(local.ticks)
+    };
+    fitted_text(&timer, 32., 80., 28., left - 32., MINT);
+    let status = if let Some(lives) = local.lives {
         format!(
-            "Estrellas  {} / {}",
+            "Estrellas {} / {} · Vidas {lives}",
             local.stars.count_ones(),
             course.stars.len()
-        ),
-        32.,
-        104.,
-        18.,
-        GOLD,
-    );
+        )
+    } else {
+        format!(
+            "Estrellas {} / {}",
+            local.stars.count_ones(),
+            course.stars.len()
+        )
+    };
+    fitted_text(&status, 32., 104., 18., left - 32., GOLD);
 
     let right = width - side - 16.;
     draw_rectangle(right, 16., side, 46. + 25. * racers.len() as f32, PANEL);
@@ -567,6 +604,7 @@ pub fn hud(
     order.sort_by_key(|racer| {
         (
             !racer.finished,
+            racer.eliminated(),
             if racer.finished { racer.ticks } else { 0 },
             racer.id,
         )
@@ -582,6 +620,10 @@ pub fn hud(
         text(&label, right + 29., y, 17., TEXT);
         let score = if racer.finished {
             time_label(racer.ticks)
+        } else if racer.eliminated() {
+            "Sin vidas".to_owned()
+        } else if let Some(lives) = racer.lives {
+            format!("{} · {lives} vidas", racer.stars.count_ones())
         } else {
             format!("{}/{}", racer.stars.count_ones(), course.stars.len())
         };
@@ -591,29 +633,35 @@ pub fn hud(
 
     let y = screen_height() - 48.;
     draw_rectangle(16., y - 25., width - 32., 57., PANEL);
-    let camera_hint = match camera {
-        CameraMode::Fixed => "Cámara fija · C para cambiar",
-        CameraMode::Manual => {
-            "Cámara manual · Arrastra con clic derecho · Rueda para acercar o alejar · C para cambiar"
+    let camera_hint = if let Some(target) = watch {
+        format!("Viendo la cámara de Canica {}", target.id)
+    } else {
+        match camera {
+            CameraMode::Fixed => "Cámara fija · C para cambiar".to_owned(),
+            CameraMode::Manual => {
+                "Cámara manual · Arrastra con clic derecho · Rueda para acercar o alejar · C para cambiar".to_owned()
+            }
         }
     };
-    fitted_text(camera_hint, 28., y - 3., 17., width - 57., MUTED);
-    fitted_text(
-        "WASD o flechas · Espacio para saltar · Mayús para frenar · R para volver · Mayús + R para reiniciar · Esc para salir",
-        28.,
-        y + 22.,
-        18.,
-        width - 57.,
-        TEXT,
-    );
+    fitted_text(&camera_hint, 28., y - 3., 17., width - 57., MUTED);
+    let controls = if local.retired() {
+        "Esc para volver al menú"
+    } else if local.lives.is_some() {
+        "WASD o flechas · Espacio para saltar · Mayús para frenar · R para volver y gastar una vida · Esc para salir"
+    } else {
+        "WASD o flechas · Espacio para saltar · Mayús para frenar · R para volver · Mayús + R para reiniciar · Esc para salir"
+    };
+    fitted_text(controls, 28., y + 22., 18., width - 57., TEXT);
 
-    if let Some(launch) = course.launches.iter().find(|launch| {
-        let pad = &course.platforms[launch.takeoff];
-        let distance = -local.position.z;
-        (pad.from - 2.0..=pad.to).contains(&distance)
-            && (local.position.x - pad.center_x(distance)).abs() < pad.half + 0.45
-            && (local.position.y - pad.height(distance)).abs() < 2.5
-    }) {
+    if !local.retired()
+        && let Some(launch) = course.launches.iter().find(|launch| {
+            let pad = &course.platforms[launch.takeoff];
+            let distance = -local.position.z;
+            (pad.from - 2.0..=pad.to).contains(&distance)
+                && (local.position.x - pad.center_x(distance)).abs() < pad.half + 0.45
+                && (local.position.y - pad.height(distance)).abs() < 2.5
+        })
+    {
         let (hint, color) = match launch.action {
             LaunchAction::Jump => ("Salta al final de las flechas", GOLD),
             LaunchAction::Drop => ("Sigue recto y déjate caer al rellano", MINT),
@@ -625,7 +673,7 @@ pub fn hud(
     }
 
     let finish = course.finish();
-    if !local.finished
+    if !local.retired()
         && finish.contains(local.position, 0.)
         && (local.position.y - finish.height(-local.position.z)).abs() < 2.
     {

@@ -1,4 +1,5 @@
 use crate::{
+    camera::CameraSettings,
     course::{Course, Surface},
     physics::{RADIUS, move_marble, segment_distance_squared},
 };
@@ -47,6 +48,31 @@ impl DriveInput {
     }
 }
 
+pub const STARTING_LIVES: u8 = 3;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RaceMode {
+    #[default]
+    Classic,
+    ThreeLives,
+}
+
+impl RaceMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Clásica",
+            Self::ThreeLives => "Tres vidas",
+        }
+    }
+
+    pub fn starting_lives(self) -> Option<u8> {
+        match self {
+            Self::Classic => None,
+            Self::ThreeLives => Some(STARTING_LIVES),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Racer {
     pub id: u8,
@@ -55,6 +81,18 @@ pub struct Racer {
     pub ticks: u32,
     pub finished: bool,
     pub respawns: u16,
+    pub lives: Option<u8>,
+    pub camera: CameraSettings,
+}
+
+impl Racer {
+    pub fn eliminated(self) -> bool {
+        self.lives == Some(0)
+    }
+
+    pub fn retired(self) -> bool {
+        self.finished || self.eliminated()
+    }
 }
 
 pub struct Marble {
@@ -65,6 +103,7 @@ pub struct Marble {
     grace: u8,
     previous_buttons: u8,
     running: bool,
+    networked: bool,
 }
 
 impl Marble {
@@ -81,16 +120,45 @@ impl Marble {
             grace: 0,
             previous_buttons: 0,
             running: false,
+            networked: false,
         }
     }
 
+    pub fn multiplayer(id: u8, course: &Course, mode: RaceMode) -> Self {
+        let mut marble = Self::new(id, course);
+        marble.networked = true;
+        marble.racer.lives = mode.starting_lives();
+        marble.racer.position = marble.start_position(course);
+        marble
+    }
+
+    fn start_position(&self, course: &Course) -> Vec3 {
+        let mut position = course.start() + Vec3::Y * RADIUS;
+        if self.networked {
+            let slot = self.racer.id - 1;
+            position.x += (f32::from(slot % 4) - 1.5) * 1.2;
+            position.z += f32::from(slot / 4) * 1.25;
+        }
+        position
+    }
+
     fn respawn(&mut self, course: &Course) {
+        if let Some(lives) = &mut self.racer.lives {
+            *lives = lives.saturating_sub(1);
+            if *lives == 0 {
+                self.racer.ticks = 0;
+                self.racer.finished = false;
+                self.velocity = Vec3::ZERO;
+                self.ground = None;
+                return;
+            }
+        }
         let spawn = if self.checkpoint == 0 {
-            course.start()
+            self.start_position(course)
         } else {
-            course.checkpoint(self.checkpoint)
+            course.checkpoint(self.checkpoint) + Vec3::Y * RADIUS
         };
-        self.racer.position = spawn + Vec3::Y * RADIUS;
+        self.racer.position = spawn;
         self.racer.respawns = self.racer.respawns.wrapping_add(1);
         self.velocity = Vec3::ZERO;
         self.ground = Some(self.checkpoint);
@@ -98,12 +166,23 @@ impl Marble {
     }
 
     pub fn step(&mut self, course: &Course, input: DriveInput) {
+        if self.racer.eliminated() {
+            return;
+        }
         let buttons = input.buttons;
         let pressed = buttons & !self.previous_buttons;
         self.previous_buttons = buttons;
-        if pressed & RESTART != 0 || (pressed & RESET != 0 && self.racer.finished) {
+        if self.racer.lives.is_none()
+            && (pressed & RESTART != 0 || (pressed & RESET != 0 && self.racer.finished))
+        {
             let respawns = self.racer.respawns.wrapping_add(1);
-            *self = Self::new(self.racer.id, course);
+            let camera = self.racer.camera;
+            *self = if self.networked {
+                Self::multiplayer(self.racer.id, course, RaceMode::Classic)
+            } else {
+                Self::new(self.racer.id, course)
+            };
+            self.racer.camera = camera;
             self.racer.respawns = respawns;
             self.previous_buttons = buttons;
             return;
@@ -115,7 +194,7 @@ impl Marble {
         if self.running {
             self.racer.ticks = self.racer.ticks.saturating_add(1);
         }
-        if pressed & RESET != 0 {
+        if pressed & (RESET | RESTART) != 0 {
             self.respawn(course);
             return;
         }
@@ -149,6 +228,42 @@ impl Marble {
         if motion.position.y < -15. {
             self.respawn(course);
         }
+    }
+
+    pub fn collide(&mut self, other: &mut Self, course: &Course) {
+        if self.racer.retired() || other.racer.retired() {
+            return;
+        }
+        let separation = other.racer.position - self.racer.position;
+        let distance_squared = separation.length_squared();
+        let diameter = 2. * RADIUS;
+        if distance_squared >= diameter * diameter {
+            return;
+        }
+        let distance = distance_squared.sqrt();
+        let normal = if distance > 0.0001 {
+            separation / distance
+        } else if self.racer.id < other.racer.id {
+            Vec3::X
+        } else {
+            Vec3::NEG_X
+        };
+        let correction = normal * ((diameter - distance) * 0.5);
+        self.displace(course, -correction);
+        other.displace(course, correction);
+        let approaching = (self.velocity - other.velocity).dot(normal);
+        if approaching > 0. {
+            let impulse = normal * (approaching * 0.675);
+            self.velocity = (self.velocity - impulse).clamp_length_max(32.);
+            other.velocity = (other.velocity + impulse).clamp_length_max(32.);
+        }
+    }
+
+    fn displace(&mut self, course: &Course, offset: Vec3) {
+        let position = self.racer.position;
+        let motion = move_marble(course.platforms, position, position + offset, None);
+        self.racer.position = motion.position;
+        self.ground = motion.ground;
     }
 
     fn drive(&mut self, course: &Course, input: DriveInput) {
@@ -302,6 +417,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn three_life_mode_spends_a_life_on_falls_and_resets_and_keeps_elimination_final() {
+        let course = &COURSES[0];
+        let mut marble = Marble::multiplayer(1, course, RaceMode::ThreeLives);
+        assert_eq!(marble.racer.lives, Some(3));
+        marble.racer.position.y = -16.;
+        marble.ground = None;
+        marble.step(course, FORWARD.into());
+        assert_eq!(marble.racer.lives, Some(2));
+        marble.step(course, RESET.into());
+        assert_eq!(marble.racer.lives, Some(1));
+        marble.step(course, RESTART.into());
+        assert!(marble.racer.eliminated());
+        assert_eq!(marble.racer.ticks, 0);
+        let stopped = marble.racer.position;
+        marble.step(course, (FORWARD | JUMP | RESET).into());
+        assert!(!marble.racer.finished);
+        assert_eq!(marble.racer.position, stopped);
+        assert_eq!(marble.racer.lives, Some(0));
+    }
+
+    #[test]
+    fn active_marbles_bounce_and_separate_but_retired_marbles_are_non_solid() {
+        let course = &COURSES[0];
+        let mut first = Marble::multiplayer(1, course, RaceMode::Classic);
+        let mut second = Marble::multiplayer(2, course, RaceMode::Classic);
+        assert!(first.racer.position.distance(second.racer.position) > RADIUS * 2.);
+        first.racer.position = course.start() + vec3(-0.2, RADIUS, 0.);
+        second.racer.position = course.start() + vec3(0.2, RADIUS, 0.);
+        first.velocity = vec3(8., 0., 0.);
+        second.velocity = vec3(-8., 0., 0.);
+        first.collide(&mut second, course);
+        assert!(first.racer.position.distance(second.racer.position) >= 2. * RADIUS - 0.001);
+        assert!(first.velocity.x < 0. && second.velocity.x > 0.);
+        second.racer.finished = true;
+        second.racer.position = first.racer.position;
+        let position = first.racer.position;
+        first.collide(&mut second, course);
+        assert_eq!(first.racer.position, position);
     }
 
     #[test]

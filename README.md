@@ -42,9 +42,13 @@ Puedes usar Ctrl+A en el campo de dirección para seleccionar su contenido antes
 - [Conexión entre dispositivos en Tailscale](https://tailscale.com/docs/how-to/connect-to-devices)
 - [Ayuda de Radmin VPN](https://www.radmin-vpn.com/help/)
 
+### Modos de juego
+
+Al crear una sala eliges el circuito inicial y el modo. En **Clásica** puedes reaparecer sin límite. En **Tres vidas** empiezas cada circuito con tres vidas. Una caída o pulsar R para volver al punto de control gasta una. Al perder la última vida pasas a espectador y puedes votar. Esa carrera queda sin tiempo. Las canicas activas pueden chocar en los dos modos.
+
 ### Votar el siguiente circuito
 
-El selector aparece cuando terminas tu vuelta y puedes votar mientras los demás siguen jugando. Al terminar la mitad de la sala o más, los jugadores que siguen en pista tienen hasta 25 segundos para llegar a meta. La votación final dura hasta 8 segundos y se abre en cuanto todos terminan o vence ese margen. El mapa cambia al instante en cuanto ha votado toda la sala. En caso de empate, la elección sigue el orden de los circuitos a partir del siguiente al actual.
+El selector aparece cuando terminas tu vuelta o te quedas sin vidas, y puedes votar mientras los demás siguen jugando. Pulsa **Espectar** para minimizar la votación y seguir la cámara de otra canica. **Ver votación** abre de nuevo el selector. Cuando sale de carrera la mitad de la sala o más por llegar a meta o agotar sus vidas, los jugadores que siguen en pista tienen hasta 25 segundos para llegar a meta. La votación final dura hasta 8 segundos y se abre en cuanto todos han llegado a meta, se han quedado sin vidas o vence ese margen. El mapa cambia al instante en cuanto ha votado toda la sala. En caso de empate, la elección sigue el orden de los circuitos a partir del siguiente al actual.
 
 ## Desarrollo
 
