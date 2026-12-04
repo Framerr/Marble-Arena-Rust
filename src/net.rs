@@ -2,9 +2,10 @@ use crate::{
     camera::CameraSettings,
     course::COURSES,
     game::{DriveInput, MAX_PLAYERS, Marble, RaceMode, Racer, STARTING_LIVES},
+    physics::RADIUS,
     round::{NO_VOTE, Phase, Round, RoundView},
 };
-use macroquad::math::vec3;
+use macroquad::math::{Vec3, vec3};
 use std::{
     io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
@@ -127,6 +128,7 @@ pub struct Host {
     local: Marble,
     ticks: u32,
     snapshot: Vec<u8>,
+    start_overlaps: [u8; MAX_PLAYERS],
 }
 
 impl Host {
@@ -145,6 +147,7 @@ impl Host {
             local: Marble::multiplayer(1, &COURSES[course], mode),
             ticks: 0,
             snapshot: Vec::new(),
+            start_overlaps: [0; MAX_PLAYERS],
         })
     }
 
@@ -253,6 +256,10 @@ impl Host {
         let old_phase = self.round.view.phase;
         if old_phase != Phase::Voting {
             let course = &COURSES[self.round.view.course];
+            let mut before = [(Vec3::ZERO, false); MAX_PLAYERS];
+            for racer in self.racers() {
+                before[usize::from(racer.id - 1)] = (racer.position, racer.ticks == 0);
+            }
             if !self.local.racer.retired() {
                 self.local.step(course, input);
             }
@@ -279,12 +286,33 @@ impl Host {
             let count = active.iter().take_while(|slot| slot.is_some()).count();
             if count >= 2 {
                 let active = &mut active[..count];
-                for _ in 0..2 {
+                for pass in 0..2 {
                     for index in 0..count - 1 {
                         let (left, right) = active.split_at_mut(index + 1);
                         let racer = left[index].as_deref_mut().expect("active slot");
                         for other in right.iter_mut().flatten() {
-                            racer.collide(other, course);
+                            let a = usize::from(racer.racer.id - 1);
+                            let b = usize::from(other.racer.id - 1);
+                            let bit = 1 << a.max(b);
+                            let excluded = &mut self.start_overlaps[a.min(b)];
+                            let contact_distance_sq = (2. * RADIUS).powi(2);
+                            if pass == 0 {
+                                let (from_a, starting_a) = before[a];
+                                let (from_b, starting_b) = before[b];
+                                if from_a.distance_squared(from_b) >= contact_distance_sq {
+                                    *excluded &= !bit;
+                                } else if starting_a || starting_b {
+                                    // A newly active racer can already be inside another one.
+                                    *excluded |= bit;
+                                }
+                            }
+                            if *excluded & bit == 0 {
+                                racer.collide(other, course);
+                            } else if racer.racer.position.distance_squared(other.racer.position)
+                                >= contact_distance_sq
+                            {
+                                *excluded &= !bit;
+                            }
                         }
                     }
                 }
@@ -305,6 +333,7 @@ impl Host {
             .update(connected, retired, finished, Instant::now());
         if let Some(course) = winner {
             self.round = Round::new(course, self.round.view.epoch.wrapping_add(1));
+            self.start_overlaps.fill(0);
             self.local = Marble::multiplayer(1, &COURSES[course], self.mode);
             for peer in &mut self.peers {
                 peer.marble =
@@ -543,6 +572,51 @@ fn decode_racers(payload: &[u8]) -> io::Result<Vec<Racer>> {
 mod tests {
     use super::*;
     use crate::game::FORWARD;
+
+    #[test]
+    fn starting_inside_a_guest_only_delays_that_pairs_contact() -> io::Result<()> {
+        let course = &COURSES[0];
+        let mut host = Host::listen(0, RaceMode::Classic, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let address = host.listener.local_addr()?.to_string();
+        let _first = Guest::connect(&address)?;
+        let _second = Guest::connect(&address)?;
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+        while host.peers.iter().filter(|peer| peer.ready).count() != 2 {
+            host.poll()?;
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        let start = course.start() + Vec3::Y * RADIUS;
+        let close = start + Vec3::X * 0.3;
+        host.local.racer.position = start;
+        host.peers[0].marble.racer.position = close;
+        host.peers[0].marble.racer.ticks = 1;
+        host.peers[1].marble.racer.position = start - Vec3::X * 2.;
+        for _ in 0..3 {
+            host.step(FORWARD.into());
+            assert_eq!(host.local.racer.position.x, start.x);
+            assert_eq!(host.peers[0].marble.racer.position.x, close.x);
+        }
+
+        // A third racer can still contact the host during the overlap.
+        let third = start - Vec3::X * 0.76;
+        host.peers[1].marble.racer.position = third;
+        host.peers[1].marble.racer.ticks = 1;
+        host.step(FORWARD.into());
+        assert!(host.peers[1].marble.racer.position.x < third.x);
+        assert_eq!(host.peers[0].marble.racer.position.x, close.x);
+
+        // After separation, the original pair must collide as usual.
+        host.peers[1].marble.racer.position = start - Vec3::X * 2.;
+        host.peers[0].marble.racer.position = start + Vec3::X * 2.;
+        host.step(FORWARD.into());
+        let next_contact = host.local.racer.position + Vec3::X * 0.3;
+        host.peers[0].marble.racer.position = next_contact;
+        host.step(FORWARD.into());
+        assert!(host.peers[0].marble.racer.position.x > next_contact.x);
+        Ok(())
+    }
 
     #[test]
     fn guest_can_pass_an_idle_host_without_moving_it() -> io::Result<()> {
