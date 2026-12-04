@@ -1,6 +1,6 @@
 use crate::{
     course::COURSES,
-    game::{MAX_PLAYERS, Marble, Racer},
+    game::{DriveInput, MAX_PLAYERS, Marble, Racer},
 };
 use macroquad::math::vec3;
 use std::{
@@ -10,7 +10,7 @@ use std::{
 };
 
 pub const PORT: u16 = 40727;
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 const TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HEARTBEAT: Duration = Duration::from_millis(250);
@@ -110,7 +110,7 @@ impl Wire {
 struct Peer {
     wire: Wire,
     marble: Marble,
-    buttons: u8,
+    input: DriveInput,
     pulses: u8,
     ready: bool,
 }
@@ -162,7 +162,7 @@ impl Host {
                         self.peers.push(Peer {
                             wire,
                             marble: Marble::new(id, &COURSES[self.course]),
-                            buttons: 0,
+                            input: DriveInput::default(),
                             pulses: 0,
                             ready: false,
                         });
@@ -179,11 +179,14 @@ impl Host {
             let result = peer.wire.receive(|packet| {
                 match packet {
                     [b'J', VERSION] if !peer.ready => peer.ready = true,
-                    [b'I', buttons] if peer.ready => {
+                    [b'I', buttons, low, high] if peer.ready => {
                         peer.pulses |= buttons
-                            & !peer.buttons
+                            & !peer.input.buttons
                             & (crate::game::JUMP | crate::game::RESET | crate::game::RESTART);
-                        peer.buttons = *buttons;
+                        peer.input = DriveInput {
+                            buttons: *buttons,
+                            heading: i16::from_le_bytes([*low, *high]),
+                        };
                     }
                     _ => return Err(invalid()),
                 }
@@ -201,13 +204,18 @@ impl Host {
         Ok(())
     }
 
-    pub fn step(&mut self, buttons: u8) {
+    pub fn step(&mut self, input: DriveInput) {
         let course = &COURSES[self.course];
-        self.local.step(course, buttons);
+        self.local.step(course, input);
         for peer in &mut self.peers {
             if peer.ready {
-                peer.marble
-                    .step(course, peer.buttons | std::mem::take(&mut peer.pulses));
+                peer.marble.step(
+                    course,
+                    DriveInput {
+                        buttons: peer.input.buttons | std::mem::take(&mut peer.pulses),
+                        ..peer.input
+                    },
+                );
             }
         }
         self.ticks = self.ticks.wrapping_add(1);
@@ -227,7 +235,7 @@ pub struct Guest {
     pub identity: Option<(u8, usize)>,
     pub racers: Vec<Racer>,
     last_sent: Instant,
-    last_buttons: u8,
+    last_input: DriveInput,
 }
 
 impl Guest {
@@ -254,14 +262,15 @@ impl Guest {
             identity: None,
             racers: Vec::new(),
             last_sent: Instant::now(),
-            last_buttons: 0,
+            last_input: DriveInput::default(),
         })
     }
 
-    pub fn poll(&mut self, buttons: u8) -> io::Result<()> {
-        if buttons != self.last_buttons || self.last_sent.elapsed() >= HEARTBEAT {
-            self.wire.send(&[b'I', buttons])?;
-            self.last_buttons = buttons;
+    pub fn poll(&mut self, input: DriveInput) -> io::Result<()> {
+        if input != self.last_input || self.last_sent.elapsed() >= HEARTBEAT {
+            let [low, high] = input.heading.to_le_bytes();
+            self.wire.send(&[b'I', input.buttons, low, high])?;
+            self.last_input = input;
             self.last_sent = Instant::now();
         }
         self.wire.flush()?;
@@ -353,7 +362,7 @@ mod tests {
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         let id = loop {
             host.poll()?;
-            guest.poll(0)?;
+            guest.poll(0.into())?;
             if let Some((id, selected)) = guest.identity {
                 assert_eq!(selected, course);
                 break id;
@@ -364,13 +373,13 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(2));
         };
-        guest.poll(crate::game::JUMP)?;
-        guest.poll(0)?;
+        guest.poll(crate::game::JUMP.into())?;
+        guest.poll(0.into())?;
         while Instant::now() < deadline {
             host.poll()?;
             let peer = &host.peers[0];
-            if peer.pulses & crate::game::JUMP != 0 && peer.buttons == 0 {
-                host.step(0);
+            if peer.pulses & crate::game::JUMP != 0 && peer.input.buttons == 0 {
+                host.step(0.into());
                 let racer = host.racers().find(|racer| racer.id == id).unwrap();
                 assert!(racer.position.y > COURSES[course].start().y + crate::physics::RADIUS);
                 return Ok(());
@@ -381,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn loopback_accepts_two_guests_and_synchronizes_authoritative_movement() -> io::Result<()> {
+    fn loopback_synchronizes_camera_relative_movement_for_two_guests() -> io::Result<()> {
         let course = COURSES.len() - 1;
         let mut host = Host::listen(course, SocketAddr::from(([127, 0, 0, 1], 0)))?;
         let address = host.listener.local_addr()?.to_string();
@@ -389,11 +398,14 @@ mod tests {
         let mut second = Guest::connect(&address)?;
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         while Instant::now() < deadline {
-            first.poll(FORWARD)?;
-            second.poll(0)?;
+            first.poll(DriveInput {
+                buttons: FORWARD,
+                heading: i16::MAX / 2,
+            })?;
+            second.poll(0.into())?;
             host.poll()?;
             for _ in 0..4 {
-                host.step(0);
+                host.step(0.into());
             }
             if let (Some((first_id, first_course)), Some((second_id, second_course))) =
                 (first.identity, second.identity)
@@ -402,9 +414,10 @@ mod tests {
                 assert_eq!(second_course, course);
                 assert_ne!(first_id, second_id);
                 if let Some(moving) = second.racers.iter().find(|racer| racer.id == first_id)
-                    && moving.position.z < -2.
+                    && moving.position.x < -0.5
                 {
                     assert_eq!(second.racers.len(), 3);
+                    assert!((moving.position.z - COURSES[course].start().z).abs() < 0.02);
                     drop(first);
                     while Instant::now() < deadline {
                         host.poll()?;

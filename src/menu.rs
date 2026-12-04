@@ -1,5 +1,6 @@
 use crate::{
     Play, Session,
+    camera::CameraMode,
     course::COURSES,
     game::{Marble, Racer},
     net::{Guest, Host, PORT},
@@ -12,10 +13,44 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
+#[derive(Default)]
+struct Address {
+    value: String,
+    selected: bool,
+}
+
+impl Address {
+    fn insert(&mut self, value: &str) -> bool {
+        let start = if self.selected { 0 } else { self.value.len() };
+        if value.is_empty()
+            || value.len() > 90 - start
+            || !value.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b':')
+            })
+        {
+            return false;
+        }
+        self.value.truncate(start);
+        self.value.push_str(value);
+        self.selected = false;
+        true
+    }
+
+    fn backspace(&mut self) {
+        if self.selected {
+            self.value.clear();
+            self.selected = false;
+        } else {
+            self.value.pop();
+        }
+    }
+}
+
 pub struct Menu {
     course: usize,
     preview: view::Scene,
-    address: String,
+    pub camera: CameraMode,
+    address: Address,
     editing: bool,
     connecting: Option<Receiver<io::Result<Guest>>>,
     status: String,
@@ -26,7 +61,8 @@ impl Menu {
         Self {
             course: 0,
             preview: view::Scene::new(&COURSES[0], -4.5),
-            address: String::new(),
+            camera: CameraMode::default(),
+            address: Address::default(),
             editing: false,
             connecting: None,
             status: String::new(),
@@ -44,7 +80,7 @@ impl Menu {
                     self.connecting = None;
                     self.status.clear();
                     self.editing = false;
-                    return Some(Play::new(Session::Guest(guest), self.course));
+                    return Some(Play::new(Session::Guest(guest), self.course, self.camera));
                 }
                 Ok(Err(error)) => {
                     self.status = format!("No se pudo conectar · {error}");
@@ -153,6 +189,7 @@ impl Menu {
             return Some(Play::new(
                 Session::Solo(Marble::new(1, &COURSES[self.course])),
                 self.course,
+                self.camera,
             ));
         }
         if button(
@@ -166,9 +203,32 @@ impl Menu {
                 Ok(host) => {
                     self.status.clear();
                     self.editing = false;
-                    return Some(Play::new(Session::Host(host), self.course));
+                    return Some(Play::new(Session::Host(host), self.course, self.camera));
                 }
                 Err(error) => self.status = format!("No se pudo abrir el puerto {PORT} · {error}"),
+            }
+        }
+
+        let label_width = w * 0.26;
+        let option = (w - label_width - gap) / 2.;
+        fitted_text("Cámara", x, at(427.), 18. * scale, label_width, MINT);
+        for (index, mode) in [CameraMode::Fixed, CameraMode::Manual]
+            .into_iter()
+            .enumerate()
+        {
+            if button(
+                Rect::new(
+                    x + label_width + (option + gap) * index as f32,
+                    at(405.),
+                    option,
+                    30. * scale,
+                ),
+                mode.label(),
+                self.camera == mode,
+                cursor,
+                clicked,
+            ) {
+                self.camera = mode;
             }
         }
 
@@ -176,17 +236,31 @@ impl Menu {
         let field = Rect::new(x, at(460.), w, 46. * scale);
         if clicked {
             self.editing = field.contains(cursor);
+            self.address.selected = false;
         }
-        while let Some(c) = get_char_pressed() {
-            if self.editing
-                && self.address.len() < 90
-                && (c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
+        let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        if self.editing {
+            if ctrl && is_key_pressed(KeyCode::A) {
+                self.address.selected = true;
+            }
+            if ctrl
+                && is_key_pressed(KeyCode::V)
+                && let Some(clipboard) = macroquad::miniquad::window::clipboard_get()
             {
-                self.address.push(c);
+                if self.address.insert(clipboard.trim()) {
+                    self.status.clear();
+                } else {
+                    self.status = "El portapapeles no contiene una dirección válida.".to_owned();
+                }
+            }
+            if is_key_pressed(KeyCode::Backspace) || is_key_pressed(KeyCode::Delete) {
+                self.address.backspace();
             }
         }
-        if self.editing && is_key_pressed(KeyCode::Backspace) {
-            self.address.pop();
+        while let Some(c) = get_char_pressed() {
+            if self.editing && !ctrl {
+                self.address.insert(c.encode_utf8(&mut [0; 4]));
+            }
         }
         draw_rectangle(field.x, field.y, field.w, field.h, PANEL);
         draw_rectangle_lines(
@@ -201,11 +275,20 @@ impl Menu {
                 Color::from_rgba(65, 92, 113, 255)
             },
         );
-        let (display, color) = if self.address.is_empty() {
-            ("IP del anfitrión", MUTED)
+        let (display, color) = if self.address.value.is_empty() {
+            ("IP del anfitrión · Ctrl+V", MUTED)
         } else {
-            (self.address.as_str(), TEXT)
+            (self.address.value.as_str(), TEXT)
         };
+        if self.editing && self.address.selected && !self.address.value.is_empty() {
+            draw_rectangle(
+                x + 8.,
+                field.y + field.h * 0.17,
+                w - 16.,
+                field.h * 0.66,
+                Color::from_rgba(47, 86, 109, 255),
+            );
+        }
         fitted_text(
             display,
             x + 12.,
@@ -229,10 +312,10 @@ impl Menu {
             can_start,
         );
         if !joining && (join_button || enter) {
-            if self.address.is_empty() {
+            if self.address.value.is_empty() {
                 self.status = "Introduce la IP del anfitrión.".to_owned();
             } else {
-                let address = self.address.clone();
+                let address = self.address.value.clone();
                 let (sender, receiver) = mpsc::channel();
                 std::thread::spawn(move || {
                     let _ = sender.send(Guest::connect(&address));
@@ -294,4 +377,25 @@ fn button(rect: Rect, label: &str, primary: bool, cursor: Vec2, clicked: bool) -
         if primary { MINT } else { TEXT },
     );
     hover && clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Address;
+
+    #[test]
+    fn paste_appends_or_replaces_the_selection_and_preserves_a_valid_address_on_failure() {
+        let mut address = Address::default();
+        assert!(address.insert("127.0.0.1"));
+        assert!(address.insert(":40727"));
+        assert_eq!(address.value, "127.0.0.1:40727");
+        address.selected = true;
+        assert!(!address.insert(
+            "192.168.1.1
+192.168.1.2"
+        ));
+        assert_eq!(address.value, "127.0.0.1:40727");
+        assert!(address.insert("host.tailnet.ts.net"));
+        assert_eq!(address.value, "host.tailnet.ts.net");
+    }
 }

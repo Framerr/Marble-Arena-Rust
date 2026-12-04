@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 
+mod camera;
 mod course;
 mod game;
 mod menu;
@@ -10,8 +11,9 @@ mod net;
 mod physics;
 mod view;
 
+use camera::CameraMode;
 use course::COURSES;
-use game::{Marble, Racer, STEP};
+use game::{DriveInput, Marble, Racer, STEP};
 use macroquad::prelude::*;
 use menu::Menu;
 use net::{Guest, Host, PORT};
@@ -32,19 +34,25 @@ struct Play {
 }
 
 impl Play {
-    fn new(session: Session, course: usize) -> Self {
+    fn new(session: Session, course: usize, camera_mode: CameraMode) -> Self {
+        let mut scene = view::Scene::new(&COURSES[course], 0.);
+        scene.camera.mode = camera_mode;
         Self {
             session,
             course,
-            scene: view::Scene::new(&COURSES[course], 0.),
+            scene,
             clock: SimulationClock::default(),
         }
     }
 
     fn frame(&mut self, dt: f32) -> io::Result<()> {
-        let buttons = controls();
+        self.scene.camera.read_controls();
+        let input = DriveInput {
+            buttons: controls(),
+            heading: self.scene.camera.heading(),
+        };
         let course = &COURSES[self.course];
-        self.clock.capture_actions(buttons);
+        self.clock.capture_actions(input.buttons);
         let mut racers: Vec<Racer>;
         let id;
         let mode;
@@ -53,26 +61,28 @@ impl Play {
         match &mut self.session {
             Session::Solo(marble) => {
                 self.clock
-                    .advance(dt, buttons, |buttons| marble.step(course, buttons));
+                    .advance(dt, input, |input| marble.step(course, input));
                 racers = vec![marble.racer];
                 id = 1;
                 mode = "Entrenamiento".to_owned();
             }
             Session::Host(host) => {
                 host.poll()?;
-                self.clock
-                    .advance(dt, buttons, |buttons| host.step(buttons));
+                self.clock.advance(dt, input, |input| host.step(input));
                 racers = host.racers().collect();
                 id = 1;
                 mode = format!("Anfitrión · TCP {PORT}");
             }
             Session::Guest(guest) => {
-                guest.poll(buttons | std::mem::take(&mut self.clock.pending))?;
+                guest.poll(DriveInput {
+                    buttons: input.buttons | std::mem::take(&mut self.clock.pending),
+                    ..input
+                })?;
                 racers = guest.racers.clone();
                 id = if let Some((id, course)) = guest.identity {
                     if self.course != course {
                         self.course = course;
-                        self.scene = view::Scene::new(&COURSES[course], 0.);
+                        self.scene.change_course(&COURSES[course]);
                     }
                     id
                 } else {
@@ -86,7 +96,7 @@ impl Play {
         if let Some(local) = racers.iter().find(|racer| racer.id == id).copied() {
             racers.sort_by_key(|racer| racer.id == id);
             self.scene.draw(course, &racers, local, dt, sync);
-            view::hud(course, local, &racers, &mode);
+            view::hud(course, local, &racers, &mode, self.scene.camera.mode);
         } else {
             view::backdrop();
             text("Recibiendo la partida…", 25., 45., 26., TEXT);
@@ -115,10 +125,13 @@ impl SimulationClock {
         }
     }
 
-    fn advance(&mut self, elapsed: f32, buttons: u8, mut step: impl FnMut(u8)) {
+    fn advance(&mut self, elapsed: f32, input: DriveInput, mut step: impl FnMut(DriveInput)) {
         self.remainder += elapsed;
         while self.remainder >= STEP {
-            step(buttons | std::mem::take(&mut self.pending));
+            step(DriveInput {
+                buttons: input.buttons | std::mem::take(&mut self.pending),
+                ..input
+            });
             self.remainder -= STEP;
         }
     }
@@ -161,9 +174,13 @@ async fn main() {
         if let Some(session) = &mut play {
             if is_key_pressed(KeyCode::Escape) {
                 play = None;
-            } else if let Err(error) = session.frame(dt) {
-                menu.connection_closed(error);
-                play = None;
+            } else {
+                let result = session.frame(dt);
+                menu.camera = session.scene.camera.mode;
+                if let Err(error) = result {
+                    menu.connection_closed(error);
+                    play = None;
+                }
             }
             clear_input_queue();
         } else if let Some(session) = menu.frame(dt) {

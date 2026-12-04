@@ -1,5 +1,6 @@
 use crate::{
-    course::{Course, Platform, Surface},
+    camera::{CameraMode, CameraRig},
+    course::{Course, LaunchAction, Platform, Surface},
     game::{MAX_PLAYERS, Racer},
     physics::{RADIUS, support_height},
 };
@@ -46,9 +47,7 @@ struct MarbleView {
 pub struct Scene {
     platforms: Mesh,
     marbles: [Option<MarbleView>; MAX_PLAYERS],
-    focus: Vec3,
-    camera_respawns: Option<u16>,
-    camera_offset: f32,
+    pub camera: CameraRig,
 }
 
 impl Scene {
@@ -56,37 +55,22 @@ impl Scene {
         Self {
             platforms: build_track(course),
             marbles: std::array::from_fn(|_| None),
-            focus: Vec3::ZERO,
-            camera_respawns: None,
-            camera_offset,
+            camera: CameraRig::new(camera_offset),
         }
+    }
+
+    pub fn change_course(&mut self, course: &Course) {
+        self.platforms = build_track(course);
+        self.marbles.fill_with(|| None);
     }
 
     pub fn draw(&mut self, course: &Course, racers: &[Racer], local: Racer, dt: f32, sync: bool) {
         let t = get_time() as f32;
-        let follow = 1. - (-12. * dt).exp();
-        let camera_target = vec3(
-            local.position.x * 0.77 + self.camera_offset,
-            local.position.y.max(-2.),
-            local.position.z,
-        );
-        if self.camera_respawns != Some(local.respawns) {
-            self.focus = camera_target;
-            self.camera_respawns = Some(local.respawns);
-        }
-        self.focus = self.focus.lerp(camera_target, follow);
-
         backdrop();
-        set_camera(&Camera3D {
-            position: self.focus + vec3(0., 6.1, 8.6),
-            target: self.focus + vec3(0., -0.5, -4.8),
-            up: Vec3::Y,
-            fovy: 52.,
-            z_far: 190.,
-            ..Default::default()
-        });
+        set_camera(&self.camera.follow(local, dt));
         draw_environment(course);
         draw_mesh(&self.platforms);
+        draw_landing_gates(course);
         for (index, star) in course.stars.iter().enumerate() {
             if local.stars & (1 << index) == 0 {
                 draw_star(
@@ -190,6 +174,25 @@ fn smooth_position(course: &Course, previous: Vec3, target: Vec3, dt: f32) -> Ve
 fn track_color(course: &Course) -> Color {
     let [red, green, blue] = course.accent;
     Color::from_rgba(red, green, blue, 255)
+}
+
+fn draw_landing_gates(course: &Course) {
+    for launch in course.launches {
+        let pad = &course.platforms[launch.landing];
+        let center = pad.point_at(pad.from + 1.15);
+        let color = match launch.action {
+            LaunchAction::Jump => GOLD,
+            LaunchAction::Drop => MINT,
+        };
+        let width = pad.half * 2.;
+        for side in [-1., 1.] {
+            let at = center + vec3(side * (pad.half + 0.13), 0.7, 0.);
+            draw_cube(at, vec3(0.26, 1.4, 0.28), None, mix(INK, color, 0.55));
+            draw_cube(at + Vec3::Y * 0.68, vec3(0.34, 0.17, 0.37), None, color);
+        }
+        let edge = center + vec3(0., 0.026, -0.02);
+        draw_cube(edge, vec3(width, 0.025, 0.13), None, mix(INK, color, 0.72));
+    }
 }
 
 fn draw_environment(course: &Course) {
@@ -529,7 +532,7 @@ pub fn fitted_text(value: &str, x: f32, baseline: f32, size: f32, width: f32, co
     );
 }
 
-pub fn hud(course: &Course, local: Racer, racers: &[Racer], mode: &str) {
+pub fn hud(course: &Course, local: Racer, racers: &[Racer], mode: &str, camera: CameraMode) {
     let width = screen_width();
     let left = ((width - 32.) * 0.53).clamp(0., 330.);
     let side = ((width - 32.) * 0.42).clamp(0., 235.);
@@ -579,7 +582,14 @@ pub fn hud(course: &Course, local: Racer, racers: &[Racer], mode: &str) {
     }
 
     let y = screen_height() - 48.;
-    draw_rectangle(16., y, width - 32., 32., PANEL);
+    draw_rectangle(16., y - 25., width - 32., 57., PANEL);
+    let camera_hint = match camera {
+        CameraMode::Fixed => "Cámara fija · C para cambiar",
+        CameraMode::Manual => {
+            "Cámara manual · Arrastra con clic derecho · Rueda para acercar o alejar · C para cambiar"
+        }
+    };
+    fitted_text(camera_hint, 28., y - 3., 17., width - 57., MUTED);
     fitted_text(
         "WASD o flechas · Espacio para saltar · Mayús para frenar · R para volver · Mayús + R para reiniciar · Esc para salir",
         28.,
@@ -588,6 +598,23 @@ pub fn hud(course: &Course, local: Racer, racers: &[Racer], mode: &str) {
         width - 57.,
         TEXT,
     );
+
+    if let Some(launch) = course.launches.iter().find(|launch| {
+        let pad = &course.platforms[launch.takeoff];
+        let distance = -local.position.z;
+        (pad.from - 2.0..=pad.to).contains(&distance)
+            && (local.position.x - pad.center_x(distance)).abs() < pad.half + 0.45
+            && (local.position.y - pad.height(distance)).abs() < 2.5
+    }) {
+        let (hint, color) = match launch.action {
+            LaunchAction::Jump => ("Salta al final de las flechas", GOLD),
+            LaunchAction::Drop => ("Sigue recto y déjate caer al rellano", MINT),
+        };
+        let w = (text_width(hint, 20.) + 32.).min(width - 32.).max(0.);
+        let x = (width - w) * 0.5;
+        draw_rectangle(x, y - 67., w, 34., PANEL);
+        fitted_text(hint, x + 16., y - 45., 20., w - 32., color);
+    }
 
     let finish = course.finish();
     if !local.finished

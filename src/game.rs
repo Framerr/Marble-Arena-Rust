@@ -16,6 +16,37 @@ pub const JUMP: u8 = 32;
 pub const RESET: u8 = 64;
 pub const RESTART: u8 = 128;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct DriveInput {
+    pub buttons: u8,
+    pub heading: i16,
+}
+
+impl From<u8> for DriveInput {
+    fn from(buttons: u8) -> Self {
+        Self {
+            buttons,
+            heading: 0,
+        }
+    }
+}
+
+impl DriveInput {
+    fn direction(self) -> Vec3 {
+        let axis = |positive, negative| {
+            f32::from(self.buttons & positive != 0) - f32::from(self.buttons & negative != 0)
+        };
+        let direction = vec3(axis(RIGHT, LEFT), 0., axis(BACK, FORWARD)).normalize_or_zero();
+        let angle = f32::from(self.heading) * (std::f32::consts::PI / f32::from(i16::MAX));
+        let (sine, cosine) = angle.sin_cos();
+        vec3(
+            direction.x * cosine + direction.z * sine,
+            0.,
+            direction.z * cosine - direction.x * sine,
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Racer {
     pub id: u8,
@@ -66,7 +97,8 @@ impl Marble {
         self.grace = 0;
     }
 
-    pub fn step(&mut self, course: &Course, buttons: u8) {
+    pub fn step(&mut self, course: &Course, input: DriveInput) {
+        let buttons = input.buttons;
         let pressed = buttons & !self.previous_buttons;
         self.previous_buttons = buttons;
         if pressed & RESTART != 0 || (pressed & RESET != 0 && self.racer.finished) {
@@ -90,7 +122,7 @@ impl Marble {
 
         let old = self.racer.position;
         let ground = self.ground;
-        self.drive(course, buttons);
+        self.drive(course, input);
         let jumped = self.update_vertical(course, pressed);
         let motion = move_marble(
             course.platforms,
@@ -122,11 +154,9 @@ impl Marble {
         }
     }
 
-    fn drive(&mut self, course: &Course, buttons: u8) {
-        let axis = |positive, negative| {
-            f32::from(buttons & positive != 0) - f32::from(buttons & negative != 0)
-        };
-        let direction = vec3(axis(RIGHT, LEFT), 0., axis(BACK, FORWARD)).normalize_or_zero();
+    fn drive(&mut self, course: &Course, input: DriveInput) {
+        let buttons = input.buttons;
+        let direction = input.direction();
         let grounded = self.ground.is_some();
         let traction = if grounded { 1. } else { 0.40 };
         let drag: f32 = match (grounded, buttons & BRAKE != 0) {
@@ -139,7 +169,7 @@ impl Marble {
         let on_boost = self
             .ground
             .is_some_and(|index| course.platforms[index].kind == Surface::Boost);
-        if on_boost && buttons & FORWARD != 0 && buttons & BRAKE == 0 {
+        if on_boost && direction.z < -0.15 && buttons & BRAKE == 0 {
             horizontal.z = horizontal.z.min(-20.);
         }
         horizontal = horizontal.clamp_length_max(21.);
@@ -250,7 +280,10 @@ mod tests {
                     .jumps
                     .iter()
                     .any(|&begin| (begin..begin + 0.28).contains(&distance));
-                marble.step(course, FORWARD | steering | if jumping { JUMP } else { 0 });
+                marble.step(
+                    course,
+                    (FORWARD | steering | if jumping { JUMP } else { 0 }).into(),
+                );
                 if marble.racer.finished || marble.racer.respawns > 0 {
                     break;
                 }
@@ -280,12 +313,12 @@ mod tests {
         let mut marble = Marble::new(1, course);
         marble.racer.position = course.platforms[4].point_at(37.5) + Vec3::Y * RADIUS;
         marble.ground = Some(4);
-        marble.step(course, FORWARD);
+        marble.step(course, FORWARD.into());
         let stars = marble.racer.stars;
         let ticks = marble.racer.ticks;
         marble.racer.position.y = -20.;
         marble.ground = None;
-        marble.step(course, 0);
+        marble.step(course, 0.into());
         assert_eq!(
             marble.racer.position,
             course.checkpoint(4) + Vec3::Y * RADIUS
@@ -293,10 +326,10 @@ mod tests {
         assert_eq!(marble.racer.stars, stars);
         assert!(marble.racer.ticks > ticks);
         let before_reset = marble.racer.ticks;
-        marble.step(course, RESET);
+        marble.step(course, RESET.into());
         assert_eq!(marble.racer.ticks, before_reset + 1);
         assert_eq!(marble.racer.stars, stars);
-        marble.step(course, RESTART);
+        marble.step(course, RESTART.into());
         assert_eq!(marble.racer.position, course.start() + Vec3::Y * RADIUS);
         assert_eq!(marble.racer.stars, 0);
         assert_eq!(marble.racer.ticks, 0);

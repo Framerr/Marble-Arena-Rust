@@ -13,9 +13,12 @@ Descarga el ZIP de Windows x64 desde la [última versión publicada](https://git
 | Mayús | Frenar |
 | R | Volver al último punto de control o empezar otra vuelta tras llegar a la meta |
 | Mayús + R | Reiniciar el circuito desde el principio |
+| C | Alternar entre la cámara fija y la manual |
+| Clic derecho y arrastrar | Orbitar alrededor de la canica en cámara manual |
+| Rueda | Acercar o alejar la cámara manual |
 | Esc | Volver al menú |
 
-Las flechas naranjas aceleran al avanzar. Si caes, conservas las estrellas y el tiempo sigue contando. Cada canica recoge sus propias estrellas y las demás canicas pueden atravesarla.
+Puedes elegir la cámara desde el menú antes de jugar. En modo manual, WASD y las flechas se orientan según el giro de la cámara. Las flechas naranjas aceleran al avanzar. Si caes, conservas las estrellas y el tiempo sigue contando. Cada canica recoge sus propias estrellas y las demás canicas pueden atravesarla.
 
 ## Circuitos
 
@@ -32,7 +35,7 @@ Las flechas naranjas aceleran al avanzar. Si caes, conservas las estrellas y el 
 
 1. El anfitrión elige circuito y pulsa **Crear partida**.
 2. Comparte con los amigos la IPv4 de su equipo en la LAN, la IPv4 de Tailscale o la IPv4 que muestra Radmin VPN.
-3. Los invitados escriben esa dirección en el juego y pulsan **Unirse por IP**. El puerto predeterminado es TCP 40727 y también se puede escribir `IP:40727`.
+3. Los invitados escriben o pegan esa dirección con Ctrl+V y pulsan **Unirse por IP**. El puerto predeterminado es TCP 40727 y también se puede escribir `IP:40727`.
 
 Todos deben usar la misma versión. El anfitrión debe permitir TCP 40727 en el cortafuegos para la red que esté usando. En Tailscale, los invitados deben poder alcanzar el equipo anfitrión. En Radmin VPN, deben estar en la misma red virtual. El juego admite conexiones directas por IPv4 y nombres que resuelvan a IPv4.
 
@@ -56,6 +59,7 @@ En Linux, la ventana requiere una sesión gráfica X11 o Wayland con XWayland y 
 - `src/physics.rs` calcula el primer contacto con el suelo durante cada desplazamiento.
 - `src/net.rs` implementa la conexión TCP y sincroniza el estado desde el anfitrión a 30 Hz.
 - `src/view.rs` dibuja la geometría, sigue las canicas y muestra los tiempos con [Macroquad](https://docs.rs/macroquad/0.4.16/macroquad/).
+- `src/camera.rs` gestiona la cámara fija y la órbita manual.
 - `src/menu.rs` gestiona la selección de circuito y el acceso a partidas.
 - `src/main.rs` gestiona los controles y las sesiones.
 
