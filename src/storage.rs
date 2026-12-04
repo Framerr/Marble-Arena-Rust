@@ -13,14 +13,40 @@ pub fn data_file(name: &str) -> Option<PathBuf> {
 }
 
 pub fn reduced_motion() -> bool {
-    data_file("reduced-motion.txt")
-        .and_then(|path| fs::read_to_string(path).ok())
-        .is_some_and(|value| value.trim() == "1")
+    load_toggle("reduced-motion.txt").unwrap_or(false)
 }
 
 pub fn save_reduced_motion(enabled: bool) -> io::Result<()> {
-    let path =
-        data_file("reduced-motion.txt").ok_or_else(|| io::Error::other("Sin carpeta de datos"))?;
+    save_toggle("reduced-motion.txt", enabled)
+}
+
+pub fn fullscreen() -> bool {
+    load_toggle("fullscreen.txt").unwrap_or(false)
+}
+
+pub fn save_fullscreen(enabled: bool) -> io::Result<()> {
+    save_toggle("fullscreen.txt", enabled)
+}
+
+pub fn vsync() -> bool {
+    load_toggle("vsync.txt").unwrap_or(true)
+}
+
+pub fn save_vsync(enabled: bool) -> io::Result<()> {
+    save_toggle("vsync.txt", enabled)
+}
+
+fn load_toggle(name: &str) -> Option<bool> {
+    let value = fs::read_to_string(data_file(name)?).ok()?;
+    match value.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
+fn save_toggle(name: &str, enabled: bool) -> io::Result<()> {
+    let path = data_file(name).ok_or_else(|| io::Error::other("Sin carpeta de datos"))?;
     fs::create_dir_all(path.parent().expect("settings directory"))?;
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&temp, if enabled { "1\n" } else { "0\n" })?;

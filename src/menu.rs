@@ -125,6 +125,10 @@ pub struct Menu {
     preview: view::Scene,
     pub camera: CameraMode,
     reduced: bool,
+    fullscreen: bool,
+    windowed_size: (f32, f32),
+    vsync: bool,
+    startup_vsync: bool,
     page_started: f64,
     address: Address,
     editing: bool,
@@ -134,6 +138,7 @@ pub struct Menu {
 
 impl Menu {
     pub fn new() -> Self {
+        let vsync = crate::storage::vsync();
         Self {
             page: Page::Home,
             course: 0,
@@ -141,6 +146,13 @@ impl Menu {
             preview: view::Scene::new(&COURSES[0], -4.5),
             camera: CameraMode::default(),
             reduced: crate::storage::reduced_motion(),
+            fullscreen: crate::storage::fullscreen(),
+            windowed_size: (
+                crate::DEFAULT_WINDOW_SIZE.0 as f32,
+                crate::DEFAULT_WINDOW_SIZE.1 as f32,
+            ),
+            vsync,
+            startup_vsync: vsync,
             page_started: get_time(),
             address: Address::default(),
             editing: false,
@@ -208,7 +220,11 @@ impl Menu {
         if !self.status.is_empty() {
             layout.label(
                 22.,
-                if self.page == Page::Home { 485. } else { 452. },
+                match self.page {
+                    Page::Home => 485.,
+                    Page::Settings => 456.,
+                    _ => 452.,
+                },
                 &self.status,
                 17.,
                 layout.width - 44.,
@@ -361,6 +377,57 @@ impl Menu {
                 Ok(()) => String::new(),
                 Err(_) => "No se pudo guardar Movimiento reducido".to_owned(),
             };
+        }
+        if layout.action(
+            343.,
+            if self.fullscreen {
+                "Pantalla: completa sin bordes"
+            } else {
+                "Pantalla: ventana"
+            },
+            false,
+        ) {
+            let fullscreen = !self.fullscreen;
+            if fullscreen {
+                self.windowed_size = (screen_width(), screen_height());
+            }
+            self.fullscreen = fullscreen;
+            set_fullscreen(fullscreen);
+            if cfg!(target_os = "windows") && !fullscreen {
+                request_new_screen_size(self.windowed_size.0, self.windowed_size.1);
+            }
+            self.status = match crate::storage::save_fullscreen(fullscreen) {
+                Ok(()) => String::new(),
+                Err(_) => "No se pudo guardar el modo de pantalla".to_owned(),
+            };
+        }
+        if layout.action(
+            396.,
+            if self.vsync {
+                "VSync: sí"
+            } else {
+                "VSync: no"
+            },
+            self.vsync,
+        ) {
+            let enabled = !self.vsync;
+            self.status = match crate::storage::save_vsync(enabled) {
+                Ok(()) => {
+                    self.vsync = enabled;
+                    String::new()
+                }
+                Err(_) => "No se pudo guardar VSync".to_owned(),
+            };
+        }
+        if self.vsync != self.startup_vsync && self.status.is_empty() {
+            layout.label(
+                22.,
+                456.,
+                "Reabre el juego para aplicar VSync.",
+                17.,
+                width,
+                MUTED,
+            );
         }
     }
 

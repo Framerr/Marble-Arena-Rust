@@ -176,7 +176,7 @@ impl Play {
                 &racers,
                 &mode,
                 self.scene.camera.mode,
-                (round.is_some(), voting && !self.spectator.is_minimized()),
+                voting && !self.spectator.is_minimized(),
                 (watch, self.scene.star_pulse()),
             );
             if round.is_none() && local.finished {
@@ -275,14 +275,20 @@ fn controls() -> u8 {
     .fold(0, |buttons, (a, b, flag)| buttons | (either(a, b) * flag))
 }
 
+const DEFAULT_WINDOW_SIZE: (i32, i32) = (1190, 720);
+
 fn window() -> Conf {
-    Conf {
+    let mut conf = Conf {
         window_title: "Marble Arena Rust".to_owned(),
-        window_width: 1190,
-        window_height: 720,
+        window_width: DEFAULT_WINDOW_SIZE.0,
+        window_height: DEFAULT_WINDOW_SIZE.1,
+        window_resizable: true,
+        fullscreen: storage::fullscreen(),
         sample_count: 4,
         ..Default::default()
-    }
+    };
+    conf.platform.swap_interval = Some(i32::from(storage::vsync()));
+    conf
 }
 
 #[macroquad::main(window)]

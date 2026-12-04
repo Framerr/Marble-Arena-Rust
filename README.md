@@ -22,6 +22,8 @@ Puedes elegir la cámara desde el menú antes de jugar. En modo manual, el juego
 
 En los menús y la votación puedes usar las flechas y **Enter**. En **Ajustes**, el movimiento reducido elimina los adornos animados y conserva las señales fijas y el sonido.
 
+En **Ajustes**, **Pantalla** alterna entre ventana redimensionable y pantalla completa sin bordes. El cambio se aplica al momento. **VSync** se aplica al volver a abrir el juego. Ambas preferencias se guardan.
+
 ## Circuitos
 
 | Circuito | Dificultad | Reto principal |

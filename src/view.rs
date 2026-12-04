@@ -732,7 +732,7 @@ pub fn hud(
     racers: &[Racer],
     mode: &str,
     camera: CameraMode,
-    (networked, compact_vote): (bool, bool),
+    compact_vote: bool,
     (watch, star_pulse): (Option<Racer>, f32),
 ) {
     let width = screen_width();
@@ -905,16 +905,5 @@ pub fn hud(
             draw_rectangle(x, y - 46., panel_width, 36., PANEL);
             text(&label, x + 16., y - 22., 21., GOLD);
         }
-    }
-
-    if local.finished && !networked {
-        let panel_width = width.min(560.) - 48.;
-        let x = (width - panel_width) / 2.;
-        let y = screen_height() * 0.43;
-        draw_rectangle(x, y, panel_width, 126., PANEL);
-        draw_rectangle(x, y, panel_width, 3., MINT);
-        text("Meta alcanzada", x + 24., y + 40., 29., TEXT);
-        text(time_label(local.ticks), x + 24., y + 76., 31., MINT);
-        text("Pulsa R para otra vuelta", x + 24., y + 107., 19., MUTED);
     }
 }
