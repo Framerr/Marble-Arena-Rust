@@ -29,7 +29,7 @@ pub fn save_fullscreen(enabled: bool) -> io::Result<()> {
 }
 
 pub fn vsync() -> bool {
-    load_toggle("vsync.txt").unwrap_or(true)
+    load_toggle("vsync.txt").unwrap_or(false)
 }
 
 pub fn save_vsync(enabled: bool) -> io::Result<()> {
