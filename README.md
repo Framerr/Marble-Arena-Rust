@@ -17,6 +17,17 @@ Descarga el ZIP de Windows x64 desde la [última versión publicada](https://git
 
 Las flechas naranjas aceleran al avanzar. Si caes, conservas las estrellas y el tiempo sigue contando. Cada canica recoge sus propias estrellas y las demás canicas pueden atravesarla.
 
+## Circuitos de la versión en desarrollo
+
+| Circuito | Dificultad | Reto principal |
+| --- | --- | --- |
+| Jardines elevados | Iniciación | Salto de práctica y curvas enlazadas |
+| Cañón de cobalto | Intermedio | Dos saltos largos y una bajada rápida |
+| Acueducto bifurcado | Iniciación | Puente seguro a la izquierda o atajo con salto a la derecha |
+| Cornisa de cristal | Intermedio | Curvas estrechas con cambios de pendiente |
+| Forja suspendida | Avanzado | Caída controlada y salto al segundo rellano |
+| Observatorio cenital | Avanzado | Viaducto estrecho y el salto más largo |
+
 ## Jugar en red
 
 1. El anfitrión elige circuito y pulsa **Crear partida**.
@@ -40,9 +51,12 @@ cargo clippy --locked --all-targets -- -D warnings
 
 En Linux, la ventana requiere una sesión gráfica X11 o Wayland con XWayland y OpenGL disponible.
 
-- `src/game.rs` define los circuitos y la simulación fija a 120 Hz.
+- `src/course.rs` define los circuitos y sus plataformas.
+- `src/game.rs` aplica los controles y las reglas de carrera a 120 Hz.
+- `src/physics.rs` calcula el primer contacto con el suelo durante cada desplazamiento.
 - `src/net.rs` implementa la conexión TCP y sincroniza el estado desde el anfitrión a 30 Hz.
 - `src/view.rs` dibuja la geometría, sigue las canicas y muestra los tiempos con [Macroquad](https://docs.rs/macroquad/0.4.16/macroquad/).
-- `src/main.rs` gestiona el menú, los controles y las sesiones.
+- `src/menu.rs` gestiona la selección de circuito y el acceso a partidas.
+- `src/main.rs` gestiona los controles y las sesiones.
 
 Proyecto independiente inspirado en los retos de plataformas de Marble Arena 2. La geometría, los circuitos y la presentación se han creado para esta versión.

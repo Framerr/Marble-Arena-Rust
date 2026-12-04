@@ -1,4 +1,8 @@
-use crate::game::{Course, MAX_PLAYERS, RADIUS, Racer, Surface};
+use crate::{
+    course::{Course, Platform, Surface},
+    game::{MAX_PLAYERS, Racer},
+    physics::{RADIUS, support_height},
+};
 use macroquad::prelude::*;
 use std::{f32::consts::TAU, thread_local};
 
@@ -48,101 +52,9 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub fn new(course: &Course, index: usize, camera_offset: f32) -> Self {
-        let mut mesh = Mesh {
-            vertices: Vec::new(),
-            indices: Vec::new(),
-            texture: None,
-        };
-        for pad in course.platforms {
-            let top = match (pad.kind, index) {
-                (Surface::Start | Surface::Finish, _) => Color::from_rgba(41, 106, 104, 255),
-                (Surface::Boost, _) => Color::from_rgba(139, 77, 45, 255),
-                (Surface::Checkpoint, _) => Color::from_rgba(45, 100, 133, 255),
-                (_, 0) => Color::from_rgba(55, 75, 98, 255),
-                _ => Color::from_rgba(57, 64, 117, 255),
-            };
-            let point = |x, distance, offset| vec3(x, pad.height(distance) + offset, -distance);
-            let left = pad.x - pad.half;
-            let right = pad.x + pad.half;
-            let [a, b, c, d] = [
-                point(left, pad.from, 0.),
-                point(right, pad.from, 0.),
-                point(right, pad.to, 0.),
-                point(left, pad.to, 0.),
-            ];
-            let depth = Vec3::Y * 0.72;
-            quad(&mut mesh, [a, b, c, d], top);
-            for (p, q, shade) in [(a, b, 0.62), (b, c, 0.47), (c, d, 0.62), (d, a, 0.37)] {
-                quad(&mut mesh, [p, q, q - depth, p - depth], tint(top, shade));
-            }
-            let edge = match pad.kind {
-                Surface::Boost => GOLD,
-                Surface::Start | Surface::Checkpoint | Surface::Finish => MINT,
-                _ => tint(top, 1.65),
-            };
-            for x in [left + 0.08, right - 0.20] {
-                quad(
-                    &mut mesh,
-                    [
-                        point(x, pad.from, 0.014),
-                        point(x + 0.12, pad.from, 0.014),
-                        point(x + 0.12, pad.to, 0.014),
-                        point(x, pad.to, 0.014),
-                    ],
-                    edge,
-                );
-            }
-            let mut distance = pad.from + 0.55;
-            while distance < pad.to - 0.3 {
-                if pad.kind == Surface::Boost {
-                    for side in [-1., 1.] {
-                        quad(
-                            &mut mesh,
-                            [
-                                point(pad.x, distance + 0.45, 0.021),
-                                point(pad.x + side * pad.half * 0.69, distance, 0.021),
-                                point(pad.x + side * pad.half * 0.69, distance + 0.19, 0.021),
-                                point(pad.x, distance + 0.64, 0.021),
-                            ],
-                            edge,
-                        );
-                    }
-                } else {
-                    quad(
-                        &mut mesh,
-                        [
-                            point(left + 0.21, distance, 0.012),
-                            point(right - 0.21, distance, 0.012),
-                            point(right - 0.21, distance + 0.025, 0.012),
-                            point(left + 0.21, distance + 0.025, 0.012),
-                        ],
-                        tint(top, 0.77),
-                    );
-                }
-                distance += if pad.kind == Surface::Boost { 0.95 } else { 2. };
-            }
-            if pad.kind == Surface::Finish {
-                for row in 0..2 {
-                    for col in 0..12 {
-                        let x = left + col as f32 * pad.half / 6.;
-                        let s = pad.from + 0.9 + row as f32 * 0.42;
-                        quad(
-                            &mut mesh,
-                            [
-                                point(x, s, 0.025),
-                                point(x + pad.half / 6., s, 0.025),
-                                point(x + pad.half / 6., s + 0.42, 0.025),
-                                point(x, s + 0.42, 0.025),
-                            ],
-                            if (row + col) % 2 == 0 { MINT } else { INK },
-                        );
-                    }
-                }
-            }
-        }
+    pub fn new(course: &Course, camera_offset: f32) -> Self {
         Self {
-            platforms: mesh,
+            platforms: build_track(course),
             marbles: std::array::from_fn(|_| None),
             focus: Vec3::ZERO,
             camera_respawns: None,
@@ -173,35 +85,7 @@ impl Scene {
             z_far: 190.,
             ..Default::default()
         });
-        draw_plane(
-            vec3(0., -13., -42.),
-            vec2(155., 155.),
-            None,
-            Color::from_rgba(20, 32, 52, 255),
-        );
-        for n in 0..22 {
-            let z = 10. - n as f32 * 6.;
-            let x = 11. + (n % 4) as f32 * 3.7;
-            let height = 3.7 + (n * 17 % 7) as f32 * 0.85;
-            for x in [x, -x - 3.] {
-                draw_cube(
-                    vec3(x, -13. + height * 0.5, z),
-                    vec3(3.2, height, 3.2),
-                    None,
-                    Color::from_rgba(31, 48, 71, 255),
-                );
-                draw_cube_wires(
-                    vec3(x, -13. + height * 0.5, z),
-                    vec3(3.2, height, 3.2),
-                    Color::from_rgba(43, 62, 83, 255),
-                );
-            }
-            draw_line_3d(
-                vec3(-60., -12.98, z),
-                vec3(60., -12.98, z),
-                Color::from_rgba(29, 45, 64, 255),
-            );
-        }
+        draw_environment(course);
         draw_mesh(&self.platforms);
         for (index, star) in course.stars.iter().enumerate() {
             if local.stars & (1 << index) == 0 {
@@ -228,7 +112,7 @@ impl Scene {
                 marble.rolling = Quat::IDENTITY;
             }
             let next = if sync || racer.id != local.id {
-                marble.position.lerp(racer.position, 1. - (-22. * dt).exp())
+                smooth_position(course, marble.position, racer.position, dt)
             } else {
                 racer.position
             };
@@ -240,40 +124,7 @@ impl Scene {
                     Quat::from_axis_angle(axis, movement.length() / RADIUS) * marble.rolling;
             }
             marble.position = next;
-            for pad in course.platforms {
-                let distance = -next.z;
-                let top = pad.height(distance);
-                if (next.x - pad.x).abs() <= pad.half - 0.33
-                    && (pad.from..=pad.to).contains(&distance)
-                    && next.y >= top
-                    && next.y - top < 4.
-                {
-                    let mut shadow = Mesh {
-                        vertices: Vec::new(),
-                        indices: Vec::new(),
-                        texture: None,
-                    };
-                    let center = vec3(next.x, top + 0.036, next.z);
-                    for i in 0..16 {
-                        let edge = |i| {
-                            let angle = i as f32 / 16. * TAU;
-                            let offset = angle.sin() * 0.38;
-                            vec3(
-                                center.x + angle.cos() * 0.38,
-                                pad.height(distance - offset) + 0.034,
-                                center.z + offset,
-                            )
-                        };
-                        triangle(
-                            &mut shadow,
-                            [center, edge(i), edge(i + 1)],
-                            Color::new(0.035, 0.061, 0.10, 0.54),
-                        );
-                    }
-                    draw_mesh(&shadow);
-                    break;
-                }
-            }
+            draw_shadow(course, next);
             draw_marble(marble, racer_color(racer.id));
         }
         for (index, exists) in present.into_iter().enumerate() {
@@ -282,6 +133,244 @@ impl Scene {
             }
         }
         set_default_camera();
+    }
+}
+
+fn draw_shadow(course: &Course, next: Vec3) {
+    for pad in course.platforms {
+        let distance = -next.z;
+        let top = pad.height(distance);
+        if pad.contains(next, -0.33) && next.y >= top && next.y - top < 4. {
+            let mut shadow = Mesh {
+                vertices: Vec::new(),
+                indices: Vec::new(),
+                texture: None,
+            };
+            let center = vec3(next.x, top + 0.036, next.z);
+            for i in 0..16 {
+                let edge = |i| {
+                    let angle = i as f32 / 16. * TAU;
+                    let offset = angle.sin() * 0.38;
+                    vec3(
+                        center.x + angle.cos() * 0.38,
+                        pad.height(distance - offset) + 0.034,
+                        center.z + offset,
+                    )
+                };
+                triangle(
+                    &mut shadow,
+                    [center, edge(i), edge(i + 1)],
+                    Color::new(0.035, 0.061, 0.10, 0.54),
+                );
+            }
+            draw_mesh(&shadow);
+            break;
+        }
+    }
+}
+
+fn smooth_position(course: &Course, previous: Vec3, target: Vec3, dt: f32) -> Vec3 {
+    let mut position = previous.lerp(target, 1. - (-22. * dt).exp());
+    let grounded = course.platforms.iter().any(|pad| {
+        pad.contains(target, 0.12) && (target.y - support_height(pad, -target.z)).abs() < 0.015
+    });
+    if grounded {
+        for pad in course.platforms {
+            if pad.contains(position, 0.12) {
+                let top = support_height(pad, -position.z);
+                if top <= target.y + 0.65 && top - position.y <= 0.65 {
+                    position.y = position.y.max(top);
+                }
+            }
+        }
+    }
+    position
+}
+
+fn track_color(course: &Course) -> Color {
+    let [red, green, blue] = course.accent;
+    Color::from_rgba(red, green, blue, 255)
+}
+
+fn draw_environment(course: &Course) {
+    let accent = track_color(course);
+    let base = Color::from_rgba(16, 24, 39, 255);
+    let fog = mix(base, accent, 0.08);
+    let column = mix(base, accent, 0.14);
+    let trim = mix(base, accent, 0.22);
+    draw_plane(vec3(0., -13., -55.), vec2(155., 190.), None, fog);
+    for n in 0..25 {
+        let z = 10. - n as f32 * 6.;
+        let x = 12. + (n % 4) as f32 * 3.7;
+        let height = 3.7 + (n * 17 % 7) as f32 * 0.85;
+        for x in [x, -x - 3.] {
+            let at = vec3(x, -13. + height * 0.5, z);
+            let size = vec3(3.2, height, 3.2);
+            draw_cube(at, size, None, column);
+            draw_cube_wires(at, size, trim);
+        }
+        draw_line_3d(vec3(-60., -12.98, z), vec3(60., -12.98, z), column);
+    }
+}
+
+fn mix(base: Color, other: Color, factor: f32) -> Color {
+    let start = vec3(base.r, base.g, base.b);
+    let end = vec3(other.r, other.g, other.b);
+    let result = start.lerp(end, factor);
+    Color::new(result.x, result.y, result.z, 1.)
+}
+
+fn build_track(course: &Course) -> Mesh {
+    let mut mesh = Mesh {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        texture: None,
+    };
+    let accent = track_color(course);
+    for pad in course.platforms {
+        let top = match pad.kind {
+            Surface::Start | Surface::Finish => mix(INK, accent, 0.51),
+            Surface::Boost => Color::from_rgba(139, 77, 45, 255),
+            Surface::Checkpoint => mix(INK, accent, 0.65),
+            Surface::Track => mix(INK, accent, 0.38),
+        };
+        let left = -pad.half;
+        let right = pad.half;
+        let [a, b, c, d] = [
+            surface_point(pad, left, pad.from, 0.),
+            surface_point(pad, right, pad.from, 0.),
+            surface_point(pad, right, pad.to, 0.),
+            surface_point(pad, left, pad.to, 0.),
+        ];
+        let depth = Vec3::Y * 0.72;
+        quad(&mut mesh, [a, b, c, d], top);
+        for (p, q, shade) in [(a, b, 0.62), (b, c, 0.47), (c, d, 0.62), (d, a, 0.37)] {
+            quad(&mut mesh, [p, q, q - depth, p - depth], tint(top, shade));
+        }
+        let edge = match pad.kind {
+            Surface::Boost => GOLD,
+            Surface::Start | Surface::Checkpoint | Surface::Finish => accent,
+            Surface::Track => mix(top, accent, 0.54),
+        };
+        for x in [left + 0.08, right - 0.20] {
+            surface_rect(
+                &mut mesh,
+                pad,
+                [x, x + 0.12],
+                [pad.from, pad.to],
+                0.014,
+                edge,
+            );
+        }
+        let mut distance = pad.from + 0.55;
+        while distance + 0.70 < pad.to {
+            if pad.kind == Surface::Boost {
+                chevron(&mut mesh, pad, 0., distance, pad.half * 0.69, edge);
+                distance += 0.95;
+            } else {
+                surface_rect(
+                    &mut mesh,
+                    pad,
+                    [left + 0.21, right - 0.21],
+                    [distance, distance + 0.025],
+                    0.012,
+                    tint(top, 0.77),
+                );
+                distance += 2.;
+            }
+        }
+        match pad.kind {
+            Surface::Boost => {
+                let at = pad.to - 0.12;
+                let block = (right - left) / 10.;
+                for index in (0..10).step_by(2) {
+                    let x = left + index as f32 * block;
+                    surface_rect(&mut mesh, pad, [x, x + block], [at - 0.14, at], 0.024, edge);
+                }
+            }
+            Surface::Checkpoint => {
+                for s in [pad.from + 0.45, pad.from + 0.86] {
+                    surface_rect(
+                        &mut mesh,
+                        pad,
+                        [left + 0.21, right - 0.21],
+                        [s, s + 0.14],
+                        0.021,
+                        accent,
+                    );
+                }
+            }
+            Surface::Finish => {
+                let tile = pad.half / 6.;
+                for row in 0..2 {
+                    let s = pad.from + 0.9 + row as f32 * 0.42;
+                    for col in 0..12 {
+                        let x = left + col as f32 * tile;
+                        let color = if (row + col) % 2 == 0 { accent } else { INK };
+                        surface_rect(&mut mesh, pad, [x, x + tile], [s, s + 0.42], 0.025, color);
+                    }
+                }
+            }
+            Surface::Track | Surface::Start => {
+                let destinations = || {
+                    course.platforms.iter().filter(|next| {
+                        next.from == pad.to && pad.contains(next.point_at(next.from), 0.)
+                    })
+                };
+                if destinations().count() > 1 {
+                    for next in destinations() {
+                        let offset = next.center_x(next.from) - pad.center_x(pad.to);
+                        for distance in [pad.to - 3.7, pad.to - 2.45, pad.to - 1.2] {
+                            if distance >= pad.from {
+                                chevron(&mut mesh, pad, offset, distance, 0.58, accent);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    mesh
+}
+
+fn surface_point(pad: &Platform, offset: f32, distance: f32, height: f32) -> Vec3 {
+    pad.point_at(distance) + vec3(offset, height, 0.)
+}
+
+fn surface_rect(
+    mesh: &mut Mesh,
+    pad: &Platform,
+    [left, right]: [f32; 2],
+    [near, far]: [f32; 2],
+    height: f32,
+    color: Color,
+) {
+    quad(
+        mesh,
+        [
+            surface_point(pad, left, near, height),
+            surface_point(pad, right, near, height),
+            surface_point(pad, right, far, height),
+            surface_point(pad, left, far, height),
+        ],
+        color,
+    );
+}
+
+fn chevron(mesh: &mut Mesh, pad: &Platform, x: f32, distance: f32, half_width: f32, color: Color) {
+    let point = |offset, along| surface_point(pad, x + offset, distance + along, 0.021);
+    for side in [-1., 1.] {
+        let edge = side * half_width;
+        quad(
+            mesh,
+            [
+                point(0., 0.45),
+                point(edge, 0.),
+                point(edge, 0.19),
+                point(0., 0.64),
+            ],
+            color,
+        );
     }
 }
 
@@ -427,6 +516,9 @@ fn text_width(value: &str, size: f32) -> f32 {
 }
 
 pub fn fitted_text(value: &str, x: f32, baseline: f32, size: f32, width: f32, color: Color) {
+    if width <= 0. || size <= 0. {
+        return;
+    }
     let measured = text_width(value, size);
     text(
         value,
@@ -439,8 +531,8 @@ pub fn fitted_text(value: &str, x: f32, baseline: f32, size: f32, width: f32, co
 
 pub fn hud(course: &Course, local: Racer, racers: &[Racer], mode: &str) {
     let width = screen_width();
-    let left = (width * 0.47).clamp(200., 330.);
-    let side = (width * 0.36).clamp(165., 235.);
+    let left = ((width - 32.) * 0.53).clamp(0., 330.);
+    let side = ((width - 32.) * 0.42).clamp(0., 235.);
     draw_rectangle(16., 16., left, 102., PANEL);
     draw_rectangle(16., 16., 3., 102., MINT);
     fitted_text(course.name, 32., 48., 26., left - 32., TEXT);
@@ -497,11 +589,10 @@ pub fn hud(course: &Course, local: Racer, racers: &[Racer], mode: &str) {
         TEXT,
     );
 
+    let finish = course.finish();
     if !local.finished
-        && let Some(finish) = course.platforms.last()
-        && (-local.position.z >= finish.from && -local.position.z <= finish.to)
-        && (local.position.x - finish.x).abs() <= finish.half
-        && (local.position.y - finish.high).abs() < 2.
+        && finish.contains(local.position, 0.)
+        && (local.position.y - finish.height(-local.position.z)).abs() < 2.
     {
         let missing = course
             .stars

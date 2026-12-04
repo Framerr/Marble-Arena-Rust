@@ -1,4 +1,7 @@
-use crate::game::{COURSES, Course, MAX_PLAYERS, Marble, Racer};
+use crate::{
+    course::COURSES,
+    game::{MAX_PLAYERS, Marble, Racer},
+};
 use macroquad::math::vec3;
 use std::{
     io::{self, Read, Write},
@@ -7,7 +10,7 @@ use std::{
 };
 
 pub const PORT: u16 = 40727;
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HEARTBEAT: Duration = Duration::from_millis(250);
@@ -57,7 +60,11 @@ impl Wire {
                 Ok(written) => {
                     self.outgoing.drain(..written);
                 }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -72,7 +79,11 @@ impl Wire {
                 self.incoming.extend_from_slice(&bytes[..read]);
                 self.last_received = Instant::now();
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
             Err(error) => return Err(error),
         }
         if self.last_received.elapsed() > TIMEOUT {
@@ -108,7 +119,7 @@ pub struct Host {
     listener: TcpListener,
     course: usize,
     peers: Vec<Peer>,
-    pub local: Marble,
+    local: Marble,
     ticks: u32,
 }
 
@@ -158,6 +169,7 @@ impl Host {
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error),
             }
         }
@@ -189,7 +201,8 @@ impl Host {
         Ok(())
     }
 
-    pub fn step(&mut self, course: &Course, buttons: u8) {
+    pub fn step(&mut self, buttons: u8) {
+        let course = &COURSES[self.course];
         self.local.step(course, buttons);
         for peer in &mut self.peers {
             if peer.ready {
@@ -333,8 +346,44 @@ mod tests {
     use crate::game::FORWARD;
 
     #[test]
+    fn tap_between_host_ticks_still_jumps_on_the_selected_course() -> io::Result<()> {
+        let course = 4;
+        let mut host = Host::listen(course, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let mut guest = Guest::connect(&host.listener.local_addr()?.to_string())?;
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+        let id = loop {
+            host.poll()?;
+            guest.poll(0)?;
+            if let Some((id, selected)) = guest.identity {
+                assert_eq!(selected, course);
+                break id;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "el invitado no terminó de entrar"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        guest.poll(crate::game::JUMP)?;
+        guest.poll(0)?;
+        while Instant::now() < deadline {
+            host.poll()?;
+            let peer = &host.peers[0];
+            if peer.pulses & crate::game::JUMP != 0 && peer.buttons == 0 {
+                host.step(0);
+                let racer = host.racers().find(|racer| racer.id == id).unwrap();
+                assert!(racer.position.y > COURSES[course].start().y + crate::physics::RADIUS);
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("el anfitrión perdió la pulsación breve");
+    }
+
+    #[test]
     fn loopback_accepts_two_guests_and_synchronizes_authoritative_movement() -> io::Result<()> {
-        let mut host = Host::listen(1, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let course = COURSES.len() - 1;
+        let mut host = Host::listen(course, SocketAddr::from(([127, 0, 0, 1], 0)))?;
         let address = host.listener.local_addr()?.to_string();
         let mut first = Guest::connect(&address)?;
         let mut second = Guest::connect(&address)?;
@@ -344,9 +393,13 @@ mod tests {
             second.poll(0)?;
             host.poll()?;
             for _ in 0..4 {
-                host.step(&COURSES[1], 0);
+                host.step(0);
             }
-            if let (Some((first_id, 1)), Some((second_id, 1))) = (first.identity, second.identity) {
+            if let (Some((first_id, first_course)), Some((second_id, second_course))) =
+                (first.identity, second.identity)
+            {
+                assert_eq!(first_course, course);
+                assert_eq!(second_course, course);
                 assert_ne!(first_id, second_id);
                 if let Some(moving) = second.racers.iter().find(|racer| racer.id == first_id)
                     && moving.position.z < -2.
