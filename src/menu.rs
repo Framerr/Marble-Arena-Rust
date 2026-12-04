@@ -140,7 +140,7 @@ impl Menu {
             mode: RaceMode::Classic,
             preview: view::Scene::new(&COURSES[0], -4.5),
             camera: CameraMode::default(),
-            reduced: false,
+            reduced: crate::storage::reduced_motion(),
             page_started: get_time(),
             address: Address::default(),
             editing: false,
@@ -182,10 +182,8 @@ impl Menu {
         };
         layout.title(title, progress);
         crate::navigation::begin(!self.editing);
-        if self.page != Page::Home
-            && (layout.action(463., "Volver", false) || is_key_pressed(KeyCode::Escape))
-        {
-            crate::navigation::end();
+        let page = self.page;
+        if page != Page::Home && is_key_pressed(KeyCode::Escape) {
             self.go_to(Page::Home);
             return None;
         }
@@ -204,6 +202,9 @@ impl Menu {
                 None
             }
         };
+        if page == self.page && page != Page::Home && layout.action(463., "Volver", false) {
+            self.go_to(Page::Home);
+        }
         if !self.status.is_empty() {
             layout.label(
                 22.,
@@ -221,7 +222,7 @@ impl Menu {
     fn go_to(&mut self, page: Page) {
         self.page = page;
         self.page_started = get_time();
-        crate::navigation::reset();
+        crate::navigation::reset_to(if page == Page::Solo { COURSES.len() } else { 0 });
         self.status.clear();
         self.editing = false;
         self.address.selected = false;
@@ -356,6 +357,10 @@ impl Menu {
             self.reduced,
         ) {
             self.reduced = !self.reduced;
+            self.status = match crate::storage::save_reduced_motion(self.reduced) {
+                Ok(()) => String::new(),
+                Err(_) => "No se pudo guardar Movimiento reducido".to_owned(),
+            };
         }
     }
 

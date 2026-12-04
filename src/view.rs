@@ -354,7 +354,9 @@ fn build_track(course: &Course) -> Mesh {
         texture: None,
     };
     let accent = track_color(course);
-    for pad in course.platforms {
+    for (index, pad) in course.platforms.iter().enumerate() {
+        let landing = course.name == "Acueducto bifurcado"
+            && course.launches.iter().any(|launch| launch.landing == index);
         let top = match pad.kind {
             Surface::Start | Surface::Finish => mix(INK, accent, 0.51),
             Surface::Boost => Color::from_rgba(139, 77, 45, 255),
@@ -374,8 +376,14 @@ fn build_track(course: &Course) -> Mesh {
         let [a, b, c, d, e, f, g, h] = pad.corners();
         quad(&mut mesh, [a, b, c, d], top);
         quad(&mut mesh, [h, g, f, e], tint(top, 0.34));
+        let landing_mark = Color::from_rgba(212, 249, 246, 255);
+        let near_face = if landing {
+            mix(top, landing_mark, 0.62)
+        } else {
+            tint(top, 0.62)
+        };
+        quad(&mut mesh, [b, a, e, f], near_face);
         for (face, shade) in [
-            ([b, a, e, f], 0.62),
             ([c, b, f, g], 0.47),
             ([d, c, g, h], 0.62),
             ([a, d, h, e], 0.37),
@@ -412,6 +420,33 @@ fn build_track(course: &Course) -> Mesh {
                     tint(top, 0.77),
                 );
                 distance += 2.;
+            }
+        }
+        if landing {
+            surface_rect(
+                &mut mesh,
+                pad,
+                [left, right],
+                [pad.from, pad.from + 0.28],
+                0.025,
+                landing_mark,
+            );
+            let tile = pad.half / 3.;
+            for row in 0..2 {
+                let start = pad.from + 0.38 + row as f32 * 0.48;
+                for col in 0..6 {
+                    if (row + col) % 2 == 0 {
+                        let x = left + col as f32 * tile;
+                        surface_rect(
+                            &mut mesh,
+                            pad,
+                            [x, x + tile],
+                            [start, start + 0.48],
+                            0.025,
+                            landing_mark,
+                        );
+                    }
+                }
             }
         }
         match pad.kind {
@@ -621,6 +656,28 @@ pub fn backdrop() {
             ),
         );
     }
+}
+
+pub fn solo_finish(ticks: u32, comparison: Option<&str>, celebration: Option<f32>) -> bool {
+    let width = (screen_width() - 32.).clamp(0., 310.);
+    let x = (screen_width() - width) / 2.;
+    let y = (screen_height() - 134.) / 2.;
+    draw_rectangle(x, y, width, 134., PANEL);
+    if let Some(alpha) = celebration {
+        draw_rectangle_lines(x, y, width, 134., 2., Color { a: alpha, ..MINT });
+    }
+    draw_rectangle(x, y, width, 3., MINT);
+    fitted_text(&time_label(ticks), x + 16., y + 34., 27., width - 32., MINT);
+    if let Some(comparison) = comparison {
+        fitted_text(comparison, x + 16., y + 62., 18., width - 32., TEXT);
+    }
+    crate::menu::button(
+        Rect::new(x + 16., y + 78., (width - 32.).max(0.), 40.),
+        "Reintentar · R",
+        true,
+        Vec2::from(mouse_position()),
+        is_mouse_button_pressed(MouseButton::Left),
+    )
 }
 
 pub fn time_label(ticks: u32) -> String {

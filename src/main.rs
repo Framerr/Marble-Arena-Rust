@@ -13,6 +13,7 @@ mod net;
 mod physics;
 mod records;
 mod round;
+mod storage;
 mod view;
 mod vote_view;
 
@@ -178,8 +179,19 @@ impl Play {
                 (round.is_some(), voting && !self.spectator.is_minimized()),
                 (watch, self.scene.star_pulse()),
             );
-            if let Some(records) = &self.records {
-                records.draw(self.scene.reduced);
+            if round.is_none() && local.finished {
+                navigation::begin(true);
+                let result = self.records.as_ref().map(records::Records::finish_summary);
+                let celebration = self
+                    .records
+                    .as_ref()
+                    .and_then(|records| records.celebration(self.scene.reduced));
+                if view::solo_finish(local.ticks, result.as_deref(), celebration) {
+                    self.clock.pending |= game::RESET;
+                }
+                navigation::end();
+            } else if let Some(records) = &self.records {
+                records.draw();
             }
             if voting {
                 navigation::begin(true);

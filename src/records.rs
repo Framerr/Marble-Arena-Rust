@@ -27,6 +27,7 @@ pub struct Records {
     best: Option<Time>,
     split: Option<u32>,
     delta: Option<i64>,
+    finish_delta: Option<i64>,
     improved: bool,
     save_error: bool,
     recording: Vec<(u32, Vec3)>,
@@ -37,16 +38,7 @@ pub struct Records {
 
 impl Records {
     pub fn load() -> Self {
-        let base = if cfg!(target_os = "windows") {
-            std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-        } else {
-            std::env::var_os("XDG_DATA_HOME")
-                .map(PathBuf::from)
-                .or_else(|| {
-                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-                })
-        };
-        let path = base.map(|path| path.join("MarbleArenaRust").join("acueducto-v1.txt"));
+        let path = crate::storage::data_file("acueducto-v1.txt");
         let saved = path
             .as_ref()
             .filter(|path| fs::metadata(path).is_ok_and(|meta| meta.len() <= 2_000_000))
@@ -59,6 +51,7 @@ impl Records {
             best,
             split: None,
             delta: None,
+            finish_delta: None,
             improved: false,
             save_error: false,
             recording: Vec::new(),
@@ -75,6 +68,7 @@ impl Records {
             self.improved_at = None;
             self.split = None;
             self.delta = None;
+            self.finish_delta = None;
             self.improved = false;
             self.save_error = false;
             return;
@@ -94,6 +88,11 @@ impl Records {
                 .best
                 .map(|best| i64::from(racer.ticks) - i64::from(best.split));
         }
+        if racer.finished && self.finish_delta.is_none() && !self.improved {
+            self.finish_delta = self
+                .best
+                .map(|best| i64::from(racer.ticks) - i64::from(best.finish));
+        }
         if racer.finished
             && let Some(split) = self.split
             && self.best.is_none_or(|best| racer.ticks < best.finish)
@@ -108,6 +107,42 @@ impl Records {
             self.improved = true;
             self.save_error = self.store(time).is_err();
         }
+    }
+
+    pub fn finish_summary(&self) -> String {
+        let comparison = match self.finish_delta {
+            Some(0) => "Igualaste tu récord".to_owned(),
+            Some(delta) => format!(
+                "{:.2} s {} que tu récord anterior",
+                delta.unsigned_abs() as f64 / f64::from(crate::game::HZ),
+                if delta < 0 {
+                    "más rápido"
+                } else {
+                    "más lento"
+                },
+            ),
+            None if self.improved => "Primer récord local".to_owned(),
+            None => String::new(),
+        };
+        if self.save_error {
+            self.finish_delta.map_or_else(
+                || "Récord de sesión".to_owned(),
+                |delta| {
+                    format!(
+                        "Récord de sesión · {:.2} s de mejora",
+                        delta.unsigned_abs() as f64 / f64::from(crate::game::HZ)
+                    )
+                },
+            )
+        } else {
+            comparison
+        }
+    }
+
+    pub fn celebration(&self, reduced: bool) -> Option<f32> {
+        let start = self.improved_at.filter(|_| !reduced)?;
+        let alpha = 1. - ((get_time() - start) / 0.6) as f32;
+        (alpha > 0.).then_some(alpha.min(1.))
     }
 
     fn store(&self, time: Time) -> std::io::Result<()> {
@@ -148,13 +183,9 @@ impl Records {
         }
     }
 
-    pub fn draw(&self, reduced: bool) {
+    pub fn draw(&self) {
         let width = (screen_width() * 0.48).min(330.);
         draw_rectangle(16., 158., width, 74., PANEL);
-        if !reduced && let Some(start) = self.improved_at {
-            let alpha = (1. - ((get_time() - start) / 0.6) as f32).clamp(0., 1.);
-            draw_rectangle_lines(16., 158., width, 74., 2., Color { a: alpha, ..MINT });
-        }
         let headline = match self.best {
             Some(best) if self.improved && self.save_error => {
                 format!("Récord de sesión  {}", time_label(best.finish))

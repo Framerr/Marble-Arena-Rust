@@ -14,7 +14,16 @@ thread_local! {
 }
 
 pub fn reset() {
-    FOCUS.with(|focus| *focus.borrow_mut() = Focus::default());
+    reset_to(0);
+}
+
+pub fn reset_to(selected: usize) {
+    FOCUS.with(|focus| {
+        *focus.borrow_mut() = Focus {
+            selected,
+            ..Focus::default()
+        };
+    });
 }
 
 pub fn begin(enter: bool) {
