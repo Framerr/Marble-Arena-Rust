@@ -56,7 +56,10 @@ pub fn draw(
     racers: &[Racer],
     spectator: &mut Spectator,
 ) -> Option<u8> {
-    let count = racers.iter().filter(|racer| racer.retired()).count();
+    let count = racers.iter().filter(|racer| racer.finished).count();
+    let eliminated = racers.iter().filter(|racer| racer.eliminated()).count();
+    let in_race = racers.len() - count - eliminated;
+    let roster = format!("{count} en meta · {eliminated} sin vidas · {in_race} en pista");
     let size = screen_width();
     if !round.can_vote(local) {
         if round.phase == Phase::Grace {
@@ -65,11 +68,7 @@ pub fn draw(
             let y = screen_height() - 155.;
             draw_rectangle(x, y, width, 34., PANEL);
             fitted_text(
-                &format!(
-                    "Fin de carrera en {} s · {count}/{} ya han terminado",
-                    round.seconds,
-                    racers.len()
-                ),
+                &format!("Fin de carrera en {} s · {roster}", round.seconds),
                 x + 12.,
                 y + 22.,
                 18.,
@@ -161,7 +160,7 @@ pub fn draw(
 
     let status = match round.phase {
         Phase::Racing | Phase::Grace => {
-            format!("{count}/{} ya han terminado · {deadline}", racers.len())
+            format!("{roster} · {deadline}")
         }
         Phase::Voting => format!(
             "{ballots}/{} han votado · Cambio en {} s",

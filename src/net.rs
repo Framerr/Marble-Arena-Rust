@@ -273,14 +273,19 @@ impl Host {
                 }
             }
         }
-        let (connected, finished) = self.racers().fold((0, 0), |(connected, finished), racer| {
-            let bit = 1 << (racer.id - 1);
-            (
-                connected | bit,
-                finished | if racer.retired() { bit } else { 0 },
-            )
-        });
-        let winner = self.round.update(connected, finished, Instant::now());
+        let (connected, retired, finished) =
+            self.racers()
+                .fold((0, 0, 0), |(connected, retired, finished), racer| {
+                    let bit = 1 << (racer.id - 1);
+                    (
+                        connected | bit,
+                        retired | if racer.retired() { bit } else { 0 },
+                        finished | if racer.finished { bit } else { 0 },
+                    )
+                });
+        let winner = self
+            .round
+            .update(connected, retired, finished, Instant::now());
         if let Some(course) = winner {
             self.round = Round::new(course, self.round.view.epoch.wrapping_add(1));
             self.local = Marble::multiplayer(1, &COURSES[course], self.mode);
@@ -620,7 +625,7 @@ mod tests {
         while !guest.racers[1].eliminated() {
             pump(&mut host, &mut guest)?;
         }
-        assert_eq!(guest.round.unwrap().phase, Phase::Grace);
+        assert_eq!(guest.round.unwrap().phase, Phase::Racing);
         assert_eq!(guest.racers[1].ticks, 0);
         guest.vote(0, 2)?;
         while guest.round.unwrap().ballots[1] == NO_VOTE {

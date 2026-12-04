@@ -101,6 +101,7 @@ pub struct Marble {
     checkpoint: usize,
     ground: Option<usize>,
     grace: u8,
+    jump_buffer: u8,
     previous_buttons: u8,
     running: bool,
     networked: bool,
@@ -118,6 +119,7 @@ impl Marble {
             checkpoint: 0,
             ground: Some(0),
             grace: 0,
+            jump_buffer: 0,
             previous_buttons: 0,
             running: false,
             networked: false,
@@ -163,6 +165,7 @@ impl Marble {
         self.velocity = Vec3::ZERO;
         self.ground = Some(self.checkpoint);
         self.grace = 0;
+        self.jump_buffer = 0;
     }
 
     pub fn step(&mut self, course: &Course, input: DriveInput) {
@@ -172,6 +175,9 @@ impl Marble {
         let buttons = input.buttons;
         let pressed = buttons & !self.previous_buttons;
         self.previous_buttons = buttons;
+        if self.racer.lives.is_some() && pressed & RESTART != 0 {
+            return;
+        }
         if self.racer.lives.is_none()
             && (pressed & RESTART != 0 || (pressed & RESET != 0 && self.racer.finished))
         {
@@ -290,7 +296,15 @@ impl Marble {
     }
 
     fn update_vertical(&mut self, course: &Course, pressed: u8) -> bool {
-        let jumped = pressed & JUMP != 0 && (self.ground.is_some() || self.grace != 0);
+        if pressed & JUMP != 0 {
+            self.jump_buffer = 11; // 92 ms at 120 Hz.
+        }
+        let jumped = self.jump_buffer != 0 && (self.ground.is_some() || self.grace != 0);
+        self.jump_buffer = if jumped {
+            0
+        } else {
+            self.jump_buffer.saturating_sub(1)
+        };
         if jumped {
             let rise = self.ground.map_or(0., |index| {
                 -self.velocity.z * course.platforms[index].grade()
@@ -420,6 +434,22 @@ mod tests {
     }
 
     #[test]
+    fn early_jump_is_consumed_once_on_landing() {
+        let course = &COURSES[0];
+        let mut marble = Marble::new(1, course);
+        marble.ground = None;
+        marble.racer.position.y += 0.19;
+        marble.velocity.y = -2.5;
+        let mut jumps = 0;
+        for _ in 0..180 {
+            let previous = marble.velocity.y;
+            marble.step(course, JUMP.into());
+            jumps += usize::from(marble.velocity.y > 4. && previous <= 4.);
+        }
+        assert_eq!(jumps, 1);
+    }
+
+    #[test]
     fn three_life_mode_spends_a_life_on_falls_and_resets_and_keeps_elimination_final() {
         let course = &COURSES[0];
         let mut marble = Marble::multiplayer(1, course, RaceMode::ThreeLives);
@@ -431,6 +461,8 @@ mod tests {
         marble.step(course, RESET.into());
         assert_eq!(marble.racer.lives, Some(1));
         marble.step(course, RESTART.into());
+        assert_eq!(marble.racer.lives, Some(1));
+        marble.step(course, RESET.into());
         assert!(marble.racer.eliminated());
         assert_eq!(marble.racer.ticks, 0);
         let stopped = marble.racer.position;

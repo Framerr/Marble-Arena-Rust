@@ -354,7 +354,12 @@ fn build_track(course: &Course) -> Mesh {
                         let offset = next.center_x(next.from) - pad.center_x(pad.to);
                         for distance in [pad.to - 3.7, pad.to - 2.45, pad.to - 1.2] {
                             if distance >= pad.from {
-                                chevron(&mut mesh, pad, offset, distance, 0.58, accent);
+                                let color = if course.name == "Acueducto bifurcado" && offset > 0. {
+                                    GOLD
+                                } else {
+                                    accent
+                                };
+                                chevron(&mut mesh, pad, offset, distance, 0.58, color);
                             }
                         }
                     }
@@ -597,6 +602,33 @@ pub fn hud(
     };
     fitted_text(&status, 32., 104., 18., left - 32., GOLD);
 
+    if !local.retired()
+        && course.name == "Acueducto bifurcado"
+        && let Some((index, _)) = course
+            .stars
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|&(index, star)| {
+                local.stars & (1 << index) == 0 && local.position.z < star.z - 3.
+            })
+    {
+        let section = if index < 2 {
+            "antes del cruce"
+        } else {
+            "tras reunirse las rutas"
+        };
+        draw_rectangle(16., 122., left, 30., PANEL);
+        fitted_text(
+            &format!("Estrella {} atrás · {section}", index + 1),
+            32.,
+            142.,
+            16.,
+            left - 32.,
+            GOLD,
+        );
+    }
+
     let right = width - side - 16.;
     draw_rectangle(right, 16., side, 46. + 25. * racers.len() as f32, PANEL);
     fitted_text(mode, right + 13., 44., 18., side - 26., MUTED);
@@ -647,11 +679,22 @@ pub fn hud(
     let controls = if local.retired() {
         "Esc para volver al menú"
     } else if local.lives.is_some() {
-        "WASD o flechas · Espacio para saltar · Mayús para frenar · R para volver y gastar una vida · Esc para salir"
+        "WASD o flechas · Espacio para saltar · Mayús para frenar · R para volver (−1 vida) · Mayús + R bloqueado en Tres vidas · Esc para salir"
     } else {
         "WASD o flechas · Espacio para saltar · Mayús para frenar · R para volver · Mayús + R para reiniciar · Esc para salir"
     };
     fitted_text(controls, 28., y + 22., 18., width - 57., TEXT);
+
+    if !local.retired()
+        && course.name == "Acueducto bifurcado"
+        && (10. ..18.5).contains(&-local.position.z)
+    {
+        let label = "Izquierda: puente seguro  ·  Derecha: atajo con salto";
+        let w = (text_width(label, 19.) + 28.).min(width - 32.).max(0.);
+        let x = (width - w) * 0.5;
+        draw_rectangle(x, y - 67., w, 34., PANEL);
+        fitted_text(label, x + 14., y - 45., 19., w - 28., TEXT);
+    }
 
     if !local.retired()
         && let Some(launch) = course.launches.iter().find(|launch| {
