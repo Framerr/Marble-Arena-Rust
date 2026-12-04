@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "marble-arena-rust"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "macroquad",
 ]
